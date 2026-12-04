@@ -64,7 +64,9 @@ export function PurchasesStockTab({
   const [selectedFruitId, setSelectedFruitId] = useState<string>(
     activeFruits[0]?.id || ""
   );
-  const [batchMode, setBatchMode] = useState<"unit" | "kg">("unit");
+  const [batchMode, setBatchMode] = useState<"unit" | "kg">(
+    activeFruits[0]?.saleUnit === "kg" ? "kg" : "unit"
+  );
   const [qtyUnitsStr, setQtyUnitsStr] = useState("1");
   const [weightKgStr, setWeightKgStr] = useState("");
   const [totalPriceStr, setTotalPriceStr] = useState("");
@@ -427,20 +429,8 @@ export function PurchasesStockTab({
       {subTab === "calculator" && (
         <div className="space-y-6">
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-            <div className="bg-brand-redSoft/60 p-3.5 sm:px-5 sm:py-4 border-b border-brand-red/10">
+            <div className="bg-brand-redSoft/60 p-3.5 sm:px-5 sm:py-4 border-b border-brand-red/10 space-y-2">
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-white rounded-2xl border border-brand-red/15">
-                <button
-                  type="button"
-                  onClick={() => setBatchMode("unit")}
-                  className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition ${
-                    batchMode === "unit"
-                      ? "bg-brand-red text-white shadow-xs"
-                      : "text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <Package size={15} className="shrink-0" />
-                  <span>Por Unidade / Caixa</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => setBatchMode("kg")}
@@ -453,7 +443,24 @@ export function PurchasesStockTab({
                   <Scale size={15} className="shrink-0" />
                   <span>Por Quilo (kg)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchMode("unit")}
+                  className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition ${
+                    batchMode === "unit"
+                      ? "bg-brand-red text-white shadow-xs"
+                      : "text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Package size={15} className="shrink-0" />
+                  <span>Por Unidade / Bandeja</span>
+                </button>
               </div>
+              <p className="text-[11px] sm:text-xs text-slate-600 px-1">
+                {batchMode === "kg"
+                  ? "⚖️ Ideal para frutas no quilo (ex: Banana, Maçã, Laranja): informe só quanto pagou e quantos kg vieram."
+                  : "📦 Ideal para bandejas/unidades (ex: Morango, Abacaxi) ou se quiser contar quantas frutas vieram dentro da caixa."}
+              </p>
             </div>
 
             <form onSubmit={handleSaveBatch} className="p-4 sm:p-6 space-y-4">
@@ -476,7 +483,9 @@ export function PurchasesStockTab({
                     onChange={(e) => {
                       const f = state.fruits.find((x) => x.id === e.target.value);
                       setSelectedFruitId(e.target.value);
-                      if (f && f.saleUnit !== "kg") setBatchMode("unit");
+                      if (f) {
+                        setBatchMode(f.saleUnit === "kg" ? "kg" : "unit");
+                      }
                     }}
                     className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-slate-50/70 text-sm sm:text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-emerald"
                   >
@@ -524,13 +533,13 @@ export function PurchasesStockTab({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Qtd Comprada (
+                      Quantas{" "}
                       {selectedFruit
                         ? SALE_UNIT_SHORT[selectedFruit.saleUnit] === "kg"
-                          ? "unidades"
-                          : SALE_UNIT_SHORT[selectedFruit.saleUnit]
-                        : "un"}
-                      ) *
+                          ? "frutas vieram na caixa"
+                          : `${SALE_UNIT_SHORT[selectedFruit.saleUnit]} comprou`
+                        : "unidades comprou"}{" "}
+                      *
                     </label>
                     <input
                       type="text"
