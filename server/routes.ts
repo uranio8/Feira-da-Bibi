@@ -1,6 +1,6 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import crypto from "crypto";
-import { storage } from "./storage";
+import { storage } from "./storage.js";
 import {
   batchInputSchema,
   Customer,
@@ -17,8 +17,8 @@ import {
   PurchaseBatch,
   roundCurrency,
   WasteRecord,
-} from "../shared/schema";
-import { computeFairAnalytics } from "../shared/analytics";
+} from "../shared/schema.js";
+import { computeFairAnalytics } from "../shared/analytics.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";

@@ -9,7 +9,7 @@ import {
   roundCurrency,
   WasteRecord,
   ExtraExpense,
-} from "./schema";
+} from "./schema.js";
 
 export function roundQty(val: number): number {
   return Math.round((val + Number.EPSILON) * 1000) / 1000;

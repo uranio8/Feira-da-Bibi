@@ -3,8 +3,8 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { createServer } from "http";
-import { storage } from "./storage";
-import { registerRoutes } from "./routes";
+import { storage } from "./storage.js";
+import { registerRoutes } from "./routes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

@@ -3,7 +3,7 @@ import os from "os";
 import path from "path";
 import crypto from "crypto";
 import pg from "pg";
-import { DatabaseState, FairCycle, FruitItem } from "../shared/schema";
+import { DatabaseState, FairCycle, FruitItem } from "../shared/schema.js";
 
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const DATA_DIR = IS_SERVERLESS
