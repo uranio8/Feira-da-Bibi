@@ -27,6 +27,7 @@ export function setAuthToken(token: string | null) {
 export interface AdminStateResponse extends Omit<DatabaseState, "settings"> {
   settings: PublicSettings;
   usingDefaultPin: boolean;
+  ephemeralStorageWarning?: boolean;
 }
 
 export async function apiRequest<T = any>(

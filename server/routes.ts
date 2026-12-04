@@ -324,6 +324,7 @@ export function registerRoutes(app: Express) {
       ...state,
       settings: toPublicSettings(),
       usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
+      ephemeralStorageWarning: storage.isEphemeralServerlessStorage(),
     });
   });
 
