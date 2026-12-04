@@ -29,6 +29,10 @@ export interface FruitFairSummary {
   availableReadyStockQty: number;
   batchCount: number;
   totalBatchSpend: number;
+  totalChargedRevenue: number;
+  fruitProfit: number;
+  missingCostWarning: boolean;
+  missingSalePriceWarning: boolean;
   totalWeightKg: number;
   totalUnits: number;
   avgCostInSaleUnit: number | null;
@@ -63,9 +67,12 @@ export interface FairFinancialSummary {
   totalWasteCost: number;
   remainingStockCostValue: number;
   remainingStockSaleValue: number;
-  netProfit: number;
+  netProfit: number; // Quanto Cobrei - Quanto Gastei (Lucro total da feira)
+  cashInPocketNow: number; // Quanto Já Recebi - Quanto Gastei (Caixa real no bolso agora)
   netMarginPercent: number;
+  roiOnSpendPercent: number;
   hasOrdersWithPendingPrice: boolean;
+  fruitsSoldWithoutCostCount: number;
 }
 
 export function computeFairAnalytics(
@@ -86,11 +93,18 @@ export function computeFairAnalytics(
   const fairExpenses = expenses.filter((e) => e.fairId === fair.id);
 
   const fruitSummaries: FruitFairSummary[] = state.fruits
-    .filter((f) => f.active || fairBatches.some((b) => b.fruitId === f.id) || activeOrders.some((o) => o.items.some((i) => i.fruitId === f.id)))
+    .filter(
+      (f) =>
+        f.active ||
+        fairBatches.some((b) => b.fruitId === f.id) ||
+        activeOrders.some((o) => o.items.some((i) => i.fruitId === f.id))
+    )
     .map((fruit) => {
       let orderedPreorderQty = 0;
       let orderedReadyStockQty = 0;
+      let totalChargedRevenue = 0;
       let ordersCount = 0;
+      let missingSalePriceWarning = false;
 
       for (const order of activeOrders) {
         let inThisOrder = false;
@@ -102,6 +116,11 @@ export function computeFairAnalytics(
               orderedReadyStockQty += qty;
             } else {
               orderedPreorderQty += qty;
+            }
+            if (item.unitPrice !== null && item.unitPrice !== undefined) {
+              totalChargedRevenue += qty * item.unitPrice;
+            } else {
+              missingSalePriceWarning = true;
             }
           }
         }
@@ -128,23 +147,32 @@ export function computeFairAnalytics(
 
       const fWastes = fairWastes.filter((w) => w.fruitId === fruit.id);
       const wasteQty = roundQty(fWastes.reduce((acc, w) => acc + w.quantity, 0));
-      const wasteCost = roundCurrency(fWastes.reduce((acc, w) => acc + w.estimatedCostLost, 0));
+      const wasteCost = roundCurrency(
+        fWastes.reduce((acc, w) => acc + w.estimatedCostLost, 0)
+      );
 
       const plannedExtraQty = roundQty(fair.plannedExtras?.[fruit.id] || 0);
       const totalCommittedQty = roundQty(orderedPreorderQty + orderedReadyStockQty);
       const targetBuyQty = roundQty(orderedPreorderQty + plannedExtraQty);
       boughtQtyInSaleUnit = roundQty(boughtQtyInSaleUnit);
 
-      const missingToBuyQty = Math.max(0, roundQty(targetBuyQty - boughtQtyInSaleUnit));
+      const missingToBuyQty = Math.max(
+        0,
+        roundQty(targetBuyQty - boughtQtyInSaleUnit)
+      );
       const availableReadyStockQty = Math.max(
         0,
         roundQty(boughtQtyInSaleUnit - totalCommittedQty - wasteQty)
       );
 
       const avgCostInSaleUnit =
-        boughtQtyInSaleUnit > 0 ? roundCurrency(totalBatchSpend / boughtQtyInSaleUnit) : null;
-      const avgCostPerKg = totalWeightKg > 0 ? roundCurrency(totalBatchSpend / totalWeightKg) : null;
-      const avgCostPerUnit = totalUnits > 0 ? roundCurrency(totalBatchSpend / totalUnits) : null;
+        boughtQtyInSaleUnit > 0
+          ? roundCurrency(totalBatchSpend / boughtQtyInSaleUnit)
+          : null;
+      const avgCostPerKg =
+        totalWeightKg > 0 ? roundCurrency(totalBatchSpend / totalWeightKg) : null;
+      const avgCostPerUnit =
+        totalUnits > 0 ? roundCurrency(totalBatchSpend / totalUnits) : null;
 
       const targetMarginPercent =
         fruit.targetMarginPercent !== null && fruit.targetMarginPercent !== undefined
@@ -166,6 +194,11 @@ export function computeFairAnalytics(
           ? Math.round((unitProfit / activeSalePrice) * 1000) / 10
           : null;
 
+      totalChargedRevenue = roundCurrency(totalChargedRevenue);
+      totalBatchSpend = roundCurrency(totalBatchSpend);
+      const fruitProfit = roundCurrency(totalChargedRevenue - totalBatchSpend);
+      const missingCostWarning = totalCommittedQty > 0 && fBatches.length === 0;
+
       return {
         fruit,
         orderedPreorderQty: roundQty(orderedPreorderQty),
@@ -179,7 +212,11 @@ export function computeFairAnalytics(
         wasteCost,
         availableReadyStockQty,
         batchCount: fBatches.length,
-        totalBatchSpend: roundCurrency(totalBatchSpend),
+        totalBatchSpend,
+        totalChargedRevenue,
+        fruitProfit,
+        missingCostWarning,
+        missingSalePriceWarning,
         totalWeightKg: roundQty(totalWeightKg),
         totalUnits: roundQty(totalUnits),
         avgCostInSaleUnit,
@@ -240,9 +277,22 @@ export function computeFairAnalytics(
     }
   }
 
+  grossOrdersRevenue = roundCurrency(grossOrdersRevenue);
+  paidRevenue = roundCurrency(paidRevenue);
+  unpaidRevenue = roundCurrency(unpaidRevenue);
+
   const netProfit = roundCurrency(grossOrdersRevenue - totalInvested);
+  const cashInPocketNow = roundCurrency(paidRevenue - totalInvested);
   const netMarginPercent =
-    grossOrdersRevenue > 0 ? Math.round((netProfit / grossOrdersRevenue) * 1000) / 10 : 0;
+    grossOrdersRevenue > 0
+      ? Math.round((netProfit / grossOrdersRevenue) * 1000) / 10
+      : 0;
+  const roiOnSpendPercent =
+    totalInvested > 0 ? Math.round((netProfit / totalInvested) * 1000) / 10 : 0;
+
+  const fruitsSoldWithoutCostCount = fruitSummaries.filter(
+    (s) => s.missingCostWarning
+  ).length;
 
   return {
     fruitSummaries,
@@ -256,15 +306,18 @@ export function computeFairAnalytics(
       separatedOrdersCount: activeOrders.filter(
         (o) => o.status === "separated" || o.status === "delivered"
       ).length,
-      deliveredOrdersCount: activeOrders.filter((o) => o.status === "delivered").length,
-      paidOrdersCount: activeOrders.filter((o) => o.paymentStatus === "paid").length,
-      unpaidOrdersCount: activeOrders.filter((o) => o.paymentStatus === "unpaid").length,
+      deliveredOrdersCount: activeOrders.filter((o) => o.status === "delivered")
+        .length,
+      paidOrdersCount: activeOrders.filter((o) => o.paymentStatus === "paid")
+        .length,
+      unpaidOrdersCount: activeOrders.filter((o) => o.paymentStatus === "unpaid")
+        .length,
       fruitsRevenue: roundCurrency(fruitsRevenue),
       deliveryRevenue: roundCurrency(deliveryRevenue),
       discountsTotal: roundCurrency(discountsTotal),
-      grossOrdersRevenue: roundCurrency(grossOrdersRevenue),
-      paidRevenue: roundCurrency(paidRevenue),
-      unpaidRevenue: roundCurrency(unpaidRevenue),
+      grossOrdersRevenue,
+      paidRevenue,
+      unpaidRevenue,
       totalFruitPurchaseCost,
       totalExtraExpenses,
       totalInvested,
@@ -272,8 +325,11 @@ export function computeFairAnalytics(
       remainingStockCostValue: roundCurrency(remainingStockCostValue),
       remainingStockSaleValue: roundCurrency(remainingStockSaleValue),
       netProfit,
+      cashInPocketNow,
       netMarginPercent,
+      roiOnSpendPercent,
       hasOrdersWithPendingPrice,
+      fruitsSoldWithoutCostCount,
     },
   };
 }

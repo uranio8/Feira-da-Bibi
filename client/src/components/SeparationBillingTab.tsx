@@ -47,9 +47,29 @@ export function SeparationBillingTab({
   >("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const allActiveOrders = useMemo(
+    () =>
+      state.orders.filter(
+        (o) => o.fairId === activeFair.id && o.status !== "cancelled"
+      ),
+    [state.orders, activeFair.id]
+  );
+
+  const billingSummary = useMemo(() => {
+    let total = 0;
+    let paid = 0;
+    let unpaid = 0;
+    for (const o of allActiveOrders) {
+      const t = computeOrderTotals(o).total;
+      total += t;
+      if (o.paymentStatus === "paid") paid += t;
+      else unpaid += t;
+    }
+    return { total, paid, unpaid };
+  }, [allActiveOrders]);
+
   const orders = useMemo(() => {
-    return state.orders.filter((o) => {
-      if (o.fairId !== activeFair.id || o.status === "cancelled") return false;
+    return allActiveOrders.filter((o) => {
       if (viewFilter === "to_separate") {
         return o.status !== "separated" && o.status !== "delivered";
       }
@@ -61,7 +81,7 @@ export function SeparationBillingTab({
       }
       return true;
     });
-  }, [state.orders, activeFair.id, viewFilter]);
+  }, [allActiveOrders, viewFilter]);
 
   const updateOrderPatch = async (orderId: string, patch: Record<string, any>) => {
     try {
@@ -139,7 +159,7 @@ export function SeparationBillingTab({
     const msg = buildCustomerBillWhatsApp(order, activeFair, state.settings);
     navigator.clipboard.writeText(msg).then(() => {
       setCopiedId(order.id);
-      notify(`Resumo com Pix de ${order.customerName} copiado!`);
+      notify(`Conta com Pix de ${order.customerName} copiada!`);
       setTimeout(() => setCopiedId(null), 2500);
     });
   };
@@ -150,60 +170,80 @@ export function SeparationBillingTab({
     if (!opened) {
       navigator.clipboard.writeText(msg).then(() => {
         notify(
-          "Telefone sem DDD completo — copiamos a mensagem para você colar no WhatsApp!"
+          "Telefone sem DDD — copiamos a conta com Pix para você colar no WhatsApp!"
         );
       });
     }
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* Charged vs Received Summary Banner */}
+      <div className="bg-white rounded-2xl border border-blue-200/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+        <div>
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-800 block">
+            Total Cobrado dos Clientes
+          </span>
+          <span className="font-mono text-xl sm:text-2xl font-extrabold text-slate-900">
+            {formatCurrency(billingSummary.total)}
+          </span>
+        </div>
+        <div className="text-xs flex flex-wrap gap-x-4 gap-y-1">
+          <span className="text-emerald-800 font-semibold">
+            ✅ Já recebido: <strong className="font-mono">{formatCurrency(billingSummary.paid)}</strong>
+          </span>
+          <span className="text-amber-900 font-semibold">
+            ⏳ Falta receber: <strong className="font-mono">{formatCurrency(billingSummary.unpaid)}</strong>
+          </span>
+        </div>
+      </div>
+
       {/* Filter Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-1.5 shadow-xs grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-1.5 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-1.5">
         <button
           onClick={() => setViewFilter("all")}
-          className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition ${
             viewFilter === "all"
               ? "bg-brand-leaf text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          Todos ({state.orders.filter((o) => o.fairId === activeFair.id && o.status !== "cancelled").length})
+          Todos ({allActiveOrders.length})
         </button>
         <button
           onClick={() => setViewFilter("to_separate")}
-          className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition ${
             viewFilter === "to_separate"
               ? "bg-brand-leaf text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          🧺 Falta Separar / Pesar
+          🧺 Falta Separar
         </button>
         <button
           onClick={() => setViewFilter("unpaid")}
-          className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition ${
             viewFilter === "unpaid"
               ? "bg-brand-leaf text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          💳 Aguardando Pix / Pagto
+          💳 Falta Pagar
         </button>
         <button
           onClick={() => setViewFilter("delivery_route")}
-          className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition ${
             viewFilter === "delivery_route"
               ? "bg-brand-leaf text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          🚚 Roteiro de Entregas
+          🚚 Entregas
         </button>
       </div>
 
       {orders.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
+        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
           Nenhum pedido pendente neste filtro!
         </div>
       ) : (
@@ -215,47 +255,46 @@ export function SeparationBillingTab({
             return (
               <div
                 key={order.id}
-                className={`bg-white rounded-3xl border p-5 shadow-sm space-y-4 ${
+                className={`bg-white rounded-3xl border p-4 sm:p-5 shadow-xs space-y-4 ${
                   allSeparated
                     ? "border-emerald-300 bg-emerald-50/15"
                     : "border-slate-200/90"
                 }`}
               >
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display font-extrabold text-lg text-slate-900">
+                {/* Order Header */}
+                <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
                         {order.customerName}
                       </h3>
                       {allSeparated && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">
-                          Sacola Pronta ✓
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+                          Separado ✓
                         </span>
                       )}
                       {order.paymentStatus === "paid" && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-brand-leaf text-white">
-                          Pago ({order.paymentMethod?.toUpperCase() || "PIX"}) ✓
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-brand-leaf text-white">
+                          Pago ✓
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 mt-1">
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 mt-1">
                       {order.fulfillmentType === "delivery" ? (
                         <span className="inline-flex items-center gap-1 font-medium">
-                          <Truck size={13} className="text-brand-emerald" />
-                          Entrega:{" "}
-                          {order.address ? (
-                            <span>
-                              {order.address}
-                              {order.neighborhood ? ` (${order.neighborhood})` : ""}
-                            </span>
-                          ) : (
-                            <span className="text-amber-700">Endereço não informado</span>
-                          )}
+                          <Truck size={13} className="text-brand-emerald shrink-0" />
+                          <span>
+                            {order.address
+                              ? `${order.address}${
+                                  order.neighborhood ? ` (${order.neighborhood})` : ""
+                                }`
+                              : "Entrega (sem endereço)"}
+                          </span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 font-medium">
-                          <Store size={13} /> Retirada no local
+                          <Store size={13} /> Retirada
                         </span>
                       )}
                       {order.address && order.fulfillmentType === "delivery" && (
@@ -267,24 +306,24 @@ export function SeparationBillingTab({
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-brand-emerald font-bold hover:underline"
                         >
-                          <MapPin size={12} /> Abrir Mapa
+                          <MapPin size={12} /> Mapa
                         </a>
                       )}
                     </div>
                   </div>
 
-                  <div className="text-left sm:text-right">
+                  <div className="text-right shrink-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                      Total Final c/ Pesagem
+                      Cobrar
                     </span>
-                    <span className="font-mono text-2xl font-extrabold text-brand-leaf">
+                    <span className="font-mono text-xl sm:text-2xl font-extrabold text-brand-leaf">
                       {formatCurrency(totals.total)}
                     </span>
                   </div>
                 </div>
 
-                {/* Scale Weighing & Bag Checklist Table */}
-                <div className="space-y-2">
+                {/* Spacious Mobile-Friendly Bag Items */}
+                <div className="space-y-2.5">
                   {order.items.map((item) => {
                     const effectiveQty = getEffectiveItemQty(item);
                     const lineTotal =
@@ -293,138 +332,147 @@ export function SeparationBillingTab({
                     return (
                       <div
                         key={item.id}
-                        className={`p-3 rounded-2xl border grid grid-cols-12 gap-2 items-center ${
+                        className={`p-3 rounded-2xl border space-y-2.5 ${
                           item.separated
                             ? "bg-emerald-50/50 border-emerald-200"
                             : "bg-slate-50 border-slate-200"
                         }`}
                       >
-                        <div className="col-span-12 sm:col-span-5 flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleItemSeparated(order, item)}
-                            className="text-brand-emerald shrink-0"
-                            title="Marcar separado na sacola"
-                          >
+                        {/* Row 1: Checkbox + Fruit Name + Ordered Qty */}
+                        <div
+                          onClick={() => handleToggleItemSeparated(order, item)}
+                          className="flex items-center justify-between gap-2 cursor-pointer select-none"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
                             {item.separated ? (
-                              <CheckSquare size={22} className="text-brand-emerald" />
+                              <CheckSquare
+                                size={22}
+                                className="text-brand-emerald shrink-0"
+                              />
                             ) : (
-                              <Square size={22} className="text-slate-400" />
+                              <Square size={22} className="text-slate-400 shrink-0" />
                             )}
-                          </button>
-                          <div className="min-w-0">
-                            <p className="font-bold text-sm text-slate-900 truncate">
-                              {item.emoji} {item.fruitName}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              Pedido: <strong>{formatQty(item.orderedQty, item.unit)}</strong>
-                              {item.itemNotes ? ` · ${item.itemNotes}` : ""}
-                            </p>
+                            <div className="min-w-0">
+                              <p className="font-bold text-sm text-slate-900 truncate">
+                                {item.emoji} {item.fruitName}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                Pediu: <strong>{formatQty(item.orderedQty, item.unit)}</strong>
+                                {item.itemNotes ? ` · ${item.itemNotes}` : ""}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-
-                        <div className="col-span-5 sm:col-span-3">
-                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                            {item.unit === "kg" ? "Peso Balança (kg)" : `Qtd Real (${SALE_UNIT_SHORT[item.unit]})`}
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            defaultValue={
-                              item.actualQty !== null
-                                ? String(item.actualQty).replace(".", ",")
-                                : ""
-                            }
-                            placeholder={String(item.orderedQty).replace(".", ",")}
-                            onBlur={(e) => handleActualQtyBlur(order, item, e.target.value)}
-                            className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs font-extrabold text-slate-900"
-                          />
-                        </div>
-
-                        <div className="col-span-4 sm:col-span-2">
-                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                            R$/{SALE_UNIT_SHORT[item.unit]}
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            defaultValue={
-                              item.unitPrice !== null
-                                ? String(item.unitPrice).replace(".", ",")
-                                : ""
-                            }
-                            placeholder="Definir"
-                            onBlur={(e) => handleUnitPriceBlur(order, item, e.target.value)}
-                            className={`w-full h-9 px-2 rounded-xl border font-mono text-xs font-semibold ${
-                              item.unitPrice === null
-                                ? "border-amber-400 bg-amber-50"
-                                : "border-slate-300 bg-white"
-                            }`}
-                          />
-                        </div>
-
-                        <div className="col-span-3 sm:col-span-2 text-right">
-                          <span className="block text-[10px] font-bold text-slate-400">
-                            Subtotal
-                          </span>
-                          <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900">
+                          <span className="font-mono text-sm font-extrabold text-slate-900 shrink-0">
                             {lineTotal !== null ? formatCurrency(lineTotal) : "—"}
                           </span>
+                        </div>
+
+                        {/* Row 2: Scale Weight & Unit Price (Spacious 2-col on mobile) */}
+                        <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-200/60">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                              {item.unit === "kg"
+                                ? "Peso Real na Balança (kg)"
+                                : `Qtd Separada (${SALE_UNIT_SHORT[item.unit]})`}
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              key={`${item.id}-qty-${item.actualQty}`}
+                              defaultValue={
+                                item.actualQty !== null
+                                  ? String(item.actualQty).replace(".", ",")
+                                  : ""
+                              }
+                              placeholder={String(item.orderedQty).replace(".", ",")}
+                              onBlur={(e) =>
+                                handleActualQtyBlur(order, item, e.target.value)
+                              }
+                              className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white font-mono text-sm font-extrabold text-slate-900"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                              Preço por {SALE_UNIT_SHORT[item.unit]} (R$)
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              key={`${item.id}-price-${item.unitPrice}`}
+                              defaultValue={
+                                item.unitPrice !== null
+                                  ? String(item.unitPrice).replace(".", ",")
+                                  : ""
+                              }
+                              placeholder="Definir R$"
+                              onBlur={(e) =>
+                                handleUnitPriceBlur(order, item, e.target.value)
+                              }
+                              className={`w-full h-10 px-3 rounded-xl border font-mono text-sm font-bold ${
+                                item.unitPrice === null
+                                  ? "border-amber-400 bg-amber-50 text-amber-950"
+                                  : "border-slate-300 bg-white text-slate-900"
+                              }`}
+                            />
+                          </div>
                         </div>
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Action Footer: WhatsApp + Pix & Payment/Delivery Toggles */}
-                <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                {/* Thumb-Friendly Action Buttons */}
+                <div className="pt-2 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={() => handleSendWhatsApp(order)}
-                      className="h-10 px-4 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition"
+                      className="sm:col-span-2 h-11 px-4 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-xs transition"
                     >
-                      <Send size={14} />
+                      <Send size={15} />
                       Enviar Conta + Pix no WhatsApp
                     </button>
 
                     <button
                       type="button"
                       onClick={() => handleCopyBill(order)}
-                      className="h-10 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5"
+                      className="h-11 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5"
                     >
                       {copiedId === order.id ? <Check size={14} /> : <Copy size={14} />}
-                      {copiedId === order.id ? "Copiado!" : "Copiar Resumo"}
+                      {copiedId === order.id ? "Copiado!" : "Copiar Conta"}
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() =>
                         updateOrderPatch(order.id, {
-                          paymentStatus: order.paymentStatus === "paid" ? "unpaid" : "paid",
+                          paymentStatus:
+                            order.paymentStatus === "paid" ? "unpaid" : "paid",
                           paymentMethod: order.paymentStatus === "paid" ? null : "pix",
                         })
                       }
-                      className={`h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
                         order.paymentStatus === "paid"
                           ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
                           : "bg-amber-100 hover:bg-amber-200 text-amber-950"
                       }`}
                     >
                       <DollarSign size={14} />
-                      {order.paymentStatus === "paid" ? "Pago ✓ (Desfazer)" : "Marcar Pago (Pix)"}
+                      {order.paymentStatus === "paid" ? "Pago ✓" : "Marcar Pago"}
                     </button>
 
                     <button
                       type="button"
                       onClick={() =>
                         updateOrderPatch(order.id, {
-                          status: order.status === "delivered" ? "separated" : "delivered",
+                          status:
+                            order.status === "delivered" ? "separated" : "delivered",
                         })
                       }
-                      className={`h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
                         order.status === "delivered"
                           ? "bg-brand-leaf text-white"
                           : "border border-slate-300 hover:bg-slate-100 text-slate-700"

@@ -324,20 +324,20 @@ export function OrdersTab({
           </select>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
           <button
             onClick={() => openNewOrder("ready_stock")}
-            className="h-11 px-3.5 rounded-xl border border-brand-emerald text-brand-leaf hover:bg-brand-leafSoft text-xs font-bold flex items-center gap-1.5 transition"
+            className="h-11 px-3 rounded-xl border border-brand-emerald text-brand-leaf hover:bg-brand-leafSoft text-xs font-bold flex items-center justify-center gap-1 transition"
           >
-            <Plus size={15} />
-            Venda Pronta Entrega
+            <Plus size={15} className="shrink-0" />
+            <span>Pronta Entrega</span>
           </button>
           <button
             onClick={() => openNewOrder("preorder")}
-            className="h-11 px-4 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm transition"
+            className="h-11 px-3.5 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow-xs transition"
           >
-            <Plus size={16} />
-            Nova Encomenda
+            <Plus size={16} className="shrink-0" />
+            <span>Nova Encomenda</span>
           </button>
         </div>
       </div>
@@ -532,8 +532,8 @@ export function OrdersTab({
 
       {/* Modal Criar / Editar Pedido */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl my-4 space-y-5">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-xl font-extrabold text-slate-900">
                 {editingOrder ? "Editar Pedido" : "Novo Pedido de Cliente"}

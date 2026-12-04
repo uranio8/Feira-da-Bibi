@@ -266,41 +266,50 @@ export function buildExecutiveSummaryWhatsApp(
 ): string {
   const lines: string[] = [];
   lines.push(
-    `*📊 Fechamento ${settings.storeName} — ${financial.fair.name} (${formatDateBR(
+    `*📊 Resumo Financeiro ${settings.storeName} — ${financial.fair.name} (${formatDateBR(
       financial.fair.date
     )})*`
   );
   lines.push("");
-  lines.push(`📦 Pedidos ativos: *${financial.activeOrdersCount}* (${financial.deliveredOrdersCount} entregues)`);
-  lines.push(`💰 Faturamento Total: *${formatCurrency(financial.grossOrdersRevenue)}*`);
-  lines.push(`   ├ Recebido: ${formatCurrency(financial.paidRevenue)}`);
-  lines.push(`   └ A receber: ${formatCurrency(financial.unpaidRevenue)}`);
-  lines.push("");
-  lines.push(`🛒 Total Investido: *${formatCurrency(financial.totalInvested)}*`);
+  lines.push(`🛒 *1. QUANTO GASTAMOS COMPRANDO:* ${formatCurrency(financial.totalInvested)}`);
   lines.push(`   ├ Frutas (Lotes): ${formatCurrency(financial.totalFruitPurchaseCost)}`);
-  lines.push(`   └ Despesas extras: ${formatCurrency(financial.totalExtraExpenses)}`);
-  if (financial.totalWasteCost > 0) {
-    lines.push(`⚠️ Quebras / Perdas: ${formatCurrency(financial.totalWasteCost)}`);
-  }
+  lines.push(`   └ Gasolina / sacolas / extras: ${formatCurrency(financial.totalExtraExpenses)}`);
+  lines.push("");
+  lines.push(
+    `💰 *2. QUANTO COBRAMOS (${financial.activeOrdersCount} pedidos):* ${formatCurrency(
+      financial.grossOrdersRevenue
+    )}`
+  );
+  lines.push(`   ├ ✅ Já recebido: ${formatCurrency(financial.paidRevenue)}`);
+  lines.push(`   └ ⏳ Falta receber: ${formatCurrency(financial.unpaidRevenue)}`);
+  lines.push("");
+  lines.push(
+    `✨ *3. NOSSO LUCRO (Cobrado − Gasto):* *${formatCurrency(financial.netProfit)}*`
+  );
+  lines.push(
+    `💵 *Saldo já no bolso hoje (Recebido − Gasto):* ${formatCurrency(financial.cashInPocketNow)}`
+  );
   if (financial.remainingStockSaleValue > 0) {
     lines.push(
-      `🧺 Sobra em Pronta Entrega (valor de venda): ${formatCurrency(
+      `🧺 *Ainda temos na Pronta Entrega:* ~${formatCurrency(
         financial.remainingStockSaleValue
       )}`
     );
   }
-  lines.push("");
-  lines.push(
-    `✨ *Resultado Líquido: ${formatCurrency(financial.netProfit)}* (${financial.netMarginPercent}%)`
-  );
 
-  const bought = summaries.filter((s) => s.batchCount > 0);
-  if (bought.length > 0) {
+  const activeFruits = summaries.filter(
+    (s) => s.batchCount > 0 || s.totalCommittedQty > 0
+  );
+  if (activeFruits.length > 0) {
     lines.push("");
-    lines.push(`*Custo Médio por Fruta:*`);
-    for (const b of bought) {
+    lines.push(`*Resultado por Fruta:*`);
+    for (const b of activeFruits) {
       lines.push(
-        `• ${b.fruit.name}: ${formatCurrency(b.avgCostInSaleUnit)}/${SALE_UNIT_SHORT[b.fruit.saleUnit]} → Venda: ${formatCurrency(b.activeSalePrice)}`
+        `• ${b.fruit.emoji} ${b.fruit.name}: Gastei ${formatCurrency(
+          b.totalBatchSpend
+        )} | Cobrei ${formatCurrency(b.totalChargedRevenue)} → *${
+          b.fruitProfit >= 0 ? "+" : ""
+        }${formatCurrency(b.fruitProfit)}*`
       );
     }
   }

@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  LayoutDashboard,
+  TrendingUp,
   ShoppingBag,
-  Calculator,
+  ShoppingCart,
   Scale,
-  Apple,
-  Settings,
+  SlidersHorizontal,
   Wifi,
   WifiOff,
   LogOut,
@@ -15,6 +14,7 @@ import {
 import {
   AdminStateResponse,
   apiRequest,
+  formatCurrency,
   getAuthToken,
   setAuthToken,
 } from "@/lib/api";
@@ -32,9 +32,11 @@ export function AdminDashboard() {
   const [state, setState] = useState<AdminStateResponse | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<string>("overview");
-  const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(
-    null
-  );
+  const [moreSubTab, setMoreSubTab] = useState<"catalog" | "settings">("catalog");
+  const [toast, setToast] = useState<{
+    msg: string;
+    type: "success" | "error";
+  } | null>(null);
 
   const notify = useCallback(
     (msg: string, type: "success" | "error" = "success") => {
@@ -56,7 +58,7 @@ export function AdminDashboard() {
       setState(data);
       setOnline(true);
       setAuthenticated(true);
-    } catch (err: any) {
+    } catch {
       if (!getAuthToken()) {
         setAuthenticated(false);
       } else {
@@ -96,6 +98,21 @@ export function AdminDashboard() {
     return { activeFair, ...computed };
   }, [state]);
 
+  const handleNavigate = (tab: string) => {
+    if (tab === "settings") {
+      setActiveTab("more");
+      setMoreSubTab("settings");
+      return;
+    }
+    if (tab === "catalog") {
+      setActiveTab("more");
+      setMoreSubTab("catalog");
+      return;
+    }
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   if (!authenticated) {
     return (
       <LoginScreen
@@ -123,31 +140,50 @@ export function AdminDashboard() {
   const { activeFair, financial, fruitSummaries } = analytics;
 
   const navItems = [
-    { id: "overview", label: "Resumo", icon: LayoutDashboard, badge: 0 },
+    {
+      id: "overview",
+      label: "Caixa & Lucro",
+      shortLabel: "Lucro",
+      icon: TrendingUp,
+      badge: 0,
+    },
     {
       id: "orders",
       label: "Pedidos",
+      shortLabel: "Pedidos",
       icon: ShoppingBag,
       badge: financial.pendingOnlineOrdersCount,
     },
-    { id: "purchases", label: "Compras", icon: Calculator, badge: 0 },
+    {
+      id: "purchases",
+      label: "Compras",
+      shortLabel: "Compras",
+      icon: ShoppingCart,
+      badge: 0,
+    },
     {
       id: "separation",
-      label: "Separação & Pix",
+      label: "Separar & Pix",
+      shortLabel: "Separar",
       icon: Scale,
       badge: financial.unpaidOrdersCount,
     },
-    { id: "catalog", label: "Catálogo", icon: Apple, badge: 0 },
-    { id: "settings", label: "Ajustes", icon: Settings, badge: 0 },
+    {
+      id: "more",
+      label: "Catálogo & Ajustes",
+      shortLabel: "Catálogo",
+      icon: SlidersHorizontal,
+      badge: 0,
+    },
   ];
 
   return (
     <div className="min-h-screen bg-brand-cream pb-24 md:pb-12">
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-4 right-4 z-50 max-w-sm animate-bounce">
+        <div className="fixed top-3 inset-x-3 sm:left-auto sm:right-4 sm:max-w-sm z-50">
           <div
-            className={`px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-bold ${
+            className={`px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-bold text-center sm:text-left ${
               toast.type === "error"
                 ? "bg-red-600 text-white border-red-700"
                 : "bg-brand-leaf text-white border-brand-emerald"
@@ -160,31 +196,35 @@ export function AdminDashboard() {
 
       {/* Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <BrandEmblem size="md" />
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+          <div
+            onClick={() => handleNavigate("overview")}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+          >
+            <BrandEmblem size="sm" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 truncate">
+                <h1 className="font-display text-base sm:text-xl font-extrabold text-slate-900 truncate">
                   {state.settings.storeName}
                 </h1>
-                <span className="hidden sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red">
+                <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[140px]">
                   {activeFair.name}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 truncate">
+              <p className="hidden sm:block text-xs text-slate-500 truncate">
                 {state.settings.tagline}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div
-              className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1.5 ${
+              className={`px-2 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 ${
                 online === false
                   ? "bg-red-50 text-red-700 border-red-200"
                   : "bg-emerald-50 text-emerald-800 border-emerald-200"
               }`}
+              title={online === false ? "Sem conexão" : "Sincronizado"}
             >
               {online === false ? <WifiOff size={12} /> : <Wifi size={12} />}
               <span className="hidden sm:inline">
@@ -196,9 +236,10 @@ export function AdminDashboard() {
               href="/cardapio"
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-brand-red/25 text-brand-red hover:bg-brand-redSoft text-xs font-bold transition"
+              className="inline-flex items-center gap-1 h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-brand-red/25 text-brand-red hover:bg-brand-redSoft text-xs font-bold transition"
             >
-              <ExternalLink size={13} /> Cardápio
+              <ExternalLink size={13} />
+              <span className="hidden xs:inline sm:inline">Cardápio</span>
             </a>
 
             <button
@@ -206,7 +247,7 @@ export function AdminDashboard() {
                 setAuthToken(null);
                 setAuthenticated(false);
               }}
-              className="h-9 px-2.5 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-xs font-bold flex items-center gap-1"
+              className="h-8 sm:h-9 px-2.5 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-xs font-bold flex items-center gap-1"
               title="Sair"
             >
               <LogOut size={14} />
@@ -224,7 +265,7 @@ export function AdminDashboard() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => handleNavigate(item.id)}
                   className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition ${
                     active
                       ? "bg-brand-leaf text-white shadow-xs"
@@ -249,10 +290,44 @@ export function AdminDashboard() {
             })}
           </nav>
         </div>
+
+        {/* Live Mini Scoreboard Strip on Operational Tabs */}
+        {activeTab !== "overview" && (
+          <div
+            onClick={() => handleNavigate("overview")}
+            className="bg-slate-900 text-white cursor-pointer hover:bg-slate-800 transition"
+          >
+            <div className="max-w-6xl mx-auto px-3 sm:px-4 py-1.5 grid grid-cols-3 gap-1 text-center text-[11px] sm:text-xs">
+              <div className="truncate">
+                <span className="text-rose-300 font-semibold">Gastei: </span>
+                <span className="font-mono font-bold">
+                  {formatCurrency(financial.totalInvested)}
+                </span>
+              </div>
+              <div className="truncate border-x border-white/15">
+                <span className="text-sky-300 font-semibold">Cobrei: </span>
+                <span className="font-mono font-bold">
+                  {formatCurrency(financial.grossOrdersRevenue)}
+                </span>
+              </div>
+              <div className="truncate">
+                <span className="text-lime-300 font-semibold">Lucro: </span>
+                <span
+                  className={`font-mono font-extrabold ${
+                    financial.netProfit >= 0 ? "text-emerald-400" : "text-amber-300"
+                  }`}
+                >
+                  {financial.netProfit > 0 ? "+" : ""}
+                  {formatCurrency(financial.netProfit)}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-4 pt-5 space-y-4">
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 pt-4 sm:pt-5 space-y-4">
         {state.ephemeralStorageWarning && (
           <div className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 text-xs text-red-900 font-medium">
             ⚠️ <strong>Banco de dados ainda não conectado na nuvem:</strong> adicione um banco <strong>Neon / Supabase PostgreSQL</strong> (variável <code>DATABASE_URL</code>) no painel da Vercel para que os dados fiquem salvos permanentemente!
@@ -260,16 +335,18 @@ export function AdminDashboard() {
         )}
 
         {state.usingDefaultPin && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
             <span className="flex items-center gap-2">
               <ShieldAlert size={15} className="text-amber-700 shrink-0" />
-              Vocês ainda estão usando a senha inicial padrão (<strong>1234</strong>). Recomendamos criar a senha do casal antes de publicar online!
+              <span>
+                Senha inicial padrão (<strong>1234</strong>) ativa. Recomendamos criar a senha do casal!
+              </span>
             </span>
             <button
-              onClick={() => setActiveTab("settings")}
-              className="font-extrabold text-amber-900 underline shrink-0"
+              onClick={() => handleNavigate("settings")}
+              className="self-end sm:self-auto font-extrabold text-amber-900 underline shrink-0"
             >
-              Trocar senha
+              Trocar senha →
             </button>
           </div>
         )}
@@ -281,7 +358,7 @@ export function AdminDashboard() {
             financial={financial}
             fruitSummaries={fruitSummaries}
             onRefresh={fetchState}
-            onNavigateTab={setActiveTab}
+            onNavigateTab={handleNavigate}
             notify={notify}
           />
         )}
@@ -315,48 +392,64 @@ export function AdminDashboard() {
           />
         )}
 
-        {activeTab === "catalog" && (
-          <CatalogSettingsTab
-            mode="catalog"
-            state={state}
-            activeFair={activeFair}
-            fruitSummaries={fruitSummaries}
-            onRefresh={fetchState}
-            notify={notify}
-          />
-        )}
+        {activeTab === "more" && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-1.5 grid grid-cols-2 gap-1.5 shadow-xs max-w-md">
+              <button
+                onClick={() => setMoreSubTab("catalog")}
+                className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+                  moreSubTab === "catalog"
+                    ? "bg-brand-leaf text-white shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                🍎 Catálogo & Preços
+              </button>
+              <button
+                onClick={() => setMoreSubTab("settings")}
+                className={`py-2.5 px-3 rounded-xl text-xs font-extrabold transition ${
+                  moreSubTab === "settings"
+                    ? "bg-brand-leaf text-white shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                ⚙️ Ajustes & Clientes
+              </button>
+            </div>
 
-        {activeTab === "settings" && (
-          <CatalogSettingsTab
-            mode="settings"
-            state={state}
-            activeFair={activeFair}
-            fruitSummaries={fruitSummaries}
-            onRefresh={fetchState}
-            notify={notify}
-          />
+            <CatalogSettingsTab
+              mode={moreSubTab}
+              state={state}
+              activeFair={activeFair}
+              fruitSummaries={fruitSummaries}
+              onRefresh={fetchState}
+              notify={notify}
+            />
+          </div>
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 px-1 py-1.5 grid grid-cols-6 gap-0.5 shadow-lg">
+      {/* Spacious 5-Tab Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/98 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => handleNavigate(item.id)}
               className={`relative flex flex-col items-center justify-center py-1.5 rounded-xl transition ${
-                active ? "text-brand-red font-extrabold" : "text-slate-500 font-medium"
+                active
+                  ? "bg-brand-redSoft text-brand-red font-extrabold"
+                  : "text-slate-500 font-semibold"
               }`}
             >
-              <Icon size={18} />
-              <span className="text-[10px] mt-0.5 truncate max-w-full px-0.5">
-                {item.id === "separation" ? "Separar" : item.label}
+              <Icon size={19} />
+              <span className="text-[10.5px] mt-0.5 leading-tight">
+                {item.shortLabel}
               </span>
               {item.badge > 0 && (
-                <span className="absolute top-0.5 right-2 w-4 h-4 rounded-full bg-brand-red text-white text-[9px] font-bold flex items-center justify-center">
+                <span className="absolute top-0.5 right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-brand-red text-white text-[9px] font-bold flex items-center justify-center">
                   {item.badge}
                 </span>
               )}
