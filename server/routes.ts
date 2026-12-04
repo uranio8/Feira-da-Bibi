@@ -1,0 +1,929 @@
+import type { Express, Request, Response, NextFunction } from "express";
+import crypto from "crypto";
+import { storage } from "./storage";
+import {
+  batchInputSchema,
+  Customer,
+  ExtraExpense,
+  FairCycle,
+  fruitInputSchema,
+  loginSchema,
+  normalizeText,
+  Order,
+  orderInputSchema,
+  OrderItem,
+  publicOrderInputSchema,
+  PublicSettings,
+  PurchaseBatch,
+  roundCurrency,
+  WasteRecord,
+} from "../shared/schema";
+import { computeFairAnalytics } from "../shared/analytics";
+
+const TOKEN_SECRET =
+  process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
+
+function createToken(pin: string): string {
+  const payload = `admin:${Date.now()}`;
+  const sig = crypto
+    .createHmac("sha256", `${TOKEN_SECRET}:${pin}`)
+    .update(payload)
+    .digest("hex");
+  return Buffer.from(`${payload}:${sig}`).toString("base64url");
+}
+
+function verifyToken(token: string | undefined, currentPin: string): boolean {
+  if (!token) return false;
+  try {
+    const decoded = Buffer.from(token, "base64url").toString("utf-8");
+    const parts = decoded.split(":");
+    if (parts.length !== 3) return false;
+    const [role, ts, sig] = parts;
+    if (role !== "admin") return false;
+    const expected = crypto
+      .createHmac("sha256", `${TOKEN_SECRET}:${currentPin}`)
+      .update(`${role}:${ts}`)
+      .digest("hex");
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
+
+function getActivePin(): string {
+  return process.env.ADMIN_PIN || storage.getState().settings.adminPin || "1234";
+}
+
+function toPublicSettings(): PublicSettings {
+  const { adminPin: _pin, ...rest } = storage.getState().settings;
+  return rest;
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice(7)
+    : (req.query.token as string | undefined);
+  if (!verifyToken(token, getActivePin())) {
+    res.status(401).json({ message: "Sessão expirada ou senha inválida." });
+    return;
+  }
+  next();
+}
+
+function upsertCustomerHelper(
+  customers: Customer[],
+  data: {
+    customerId?: string | null;
+    name: string;
+    phone: string;
+    address: string;
+    neighborhood: string;
+    deliveryFee: number;
+  }
+): string {
+  const cleanPhone = data.phone.replace(/\D/g, "");
+  const normName = normalizeText(data.name);
+
+  let existing = data.customerId
+    ? customers.find((c) => c.id === data.customerId)
+    : undefined;
+
+  if (!existing && cleanPhone.length >= 8) {
+    existing = customers.find((c) => c.phone.replace(/\D/g, "") === cleanPhone);
+  }
+  if (!existing && normName) {
+    existing = customers.find((c) => normalizeText(c.name) === normName);
+  }
+
+  if (existing) {
+    if (data.phone.trim()) existing.phone = data.phone.trim();
+    if (data.address.trim()) existing.address = data.address.trim();
+    if (data.neighborhood.trim()) existing.neighborhood = data.neighborhood.trim();
+    if (data.deliveryFee >= 0) existing.defaultDeliveryFee = data.deliveryFee;
+    return existing.id;
+  }
+
+  const created: Customer = {
+    id: crypto.randomUUID(),
+    name: data.name.trim(),
+    phone: data.phone.trim(),
+    address: data.address.trim(),
+    neighborhood: data.neighborhood.trim(),
+    defaultDeliveryFee: data.deliveryFee,
+    notes: "",
+    createdAt: new Date().toISOString(),
+  };
+  customers.unshift(created);
+  return created.id;
+}
+
+export function registerRoutes(app: Express) {
+  // --- AUTH ---
+  app.post("/api/auth/login", (req, res) => {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: "Informe a senha." });
+      return;
+    }
+    const currentPin = getActivePin();
+    if (parsed.data.pin.trim() !== currentPin) {
+      res.status(401).json({ message: "Senha incorreta. Tente novamente." });
+      return;
+    }
+    const token = createToken(currentPin);
+    res.json({ token, settings: toPublicSettings() });
+  });
+
+  app.get("/api/auth/check", (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
+    const valid = verifyToken(token, getActivePin());
+    res.json({
+      authenticated: valid,
+      usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
+    });
+  });
+
+  // --- PUBLIC CATALOG & ONLINE ORDERING ---
+  app.get("/api/public/catalog", (_req, res) => {
+    const state = storage.getState();
+    const activeFair =
+      state.fairs.find((f) => f.id === state.activeFairId) || state.fairs[0];
+
+    const { fruitSummaries } = computeFairAnalytics(
+      state,
+      activeFair,
+      state.batches,
+      state.orders,
+      state.wastes,
+      state.expenses
+    );
+
+    const catalogItems = fruitSummaries
+      .filter((s) => {
+        if (!s.fruit.active || !s.fruit.availableInCatalog) return false;
+        if (state.settings.catalogStatus === "ready_stock_only") {
+          return s.availableReadyStockQty > 0;
+        }
+        return true;
+      })
+      .map((s) => ({
+        id: s.fruit.id,
+        name: s.fruit.name,
+        emoji: s.fruit.emoji,
+        category: s.fruit.category,
+        saleUnit: s.fruit.saleUnit,
+        stepQty: s.fruit.stepQty,
+        pricingMode: s.fruit.pricingMode,
+        salePrice: s.fruit.salePrice,
+        notes: s.fruit.notes,
+        availableReadyStockQty: s.availableReadyStockQty,
+      }));
+
+    res.json({
+      settings: toPublicSettings(),
+      fair: {
+        id: activeFair.id,
+        name: activeFair.name,
+        date: activeFair.date,
+        status: activeFair.status,
+      },
+      fruits: catalogItems,
+    });
+  });
+
+  app.post("/api/public/orders", async (req, res) => {
+    const parsed = publicOrderInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        message: parsed.error.issues[0]?.message || "Dados inválidos no pedido.",
+      });
+      return;
+    }
+
+    const state = storage.getState();
+    if (state.settings.catalogStatus === "closed") {
+      res.status(400).json({
+        message: "O cardápio de pedidos está temporariamente fechado.",
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    if (data.fulfillmentType === "delivery" && data.address.trim().length < 4) {
+      res.status(400).json({
+        message: "Informe o endereço completo para entrega a domicílio.",
+      });
+      return;
+    }
+
+    const activeFair =
+      state.fairs.find((f) => f.id === state.activeFairId) || state.fairs[0];
+
+    const { fruitSummaries } = computeFairAnalytics(
+      state,
+      activeFair,
+      state.batches,
+      state.orders,
+      state.wastes,
+      state.expenses
+    );
+
+    const orderItems: OrderItem[] = [];
+    let estimatedSubtotal = 0;
+
+    for (const rawItem of data.items) {
+      const summary = fruitSummaries.find((s) => s.fruit.id === rawItem.fruitId);
+      if (!summary || !summary.fruit.active || !summary.fruit.availableInCatalog) {
+        res.status(400).json({ message: "Um dos itens selecionados não está mais disponível." });
+        return;
+      }
+      if (
+        state.settings.catalogStatus === "ready_stock_only" &&
+        rawItem.orderedQty > summary.availableReadyStockQty + 0.001
+      ) {
+        res.status(400).json({
+          message: `Temos apenas ${summary.availableReadyStockQty} ${summary.fruit.saleUnit} disponíveis de ${summary.fruit.name} na pronta entrega.`,
+        });
+        return;
+      }
+
+      const price = summary.fruit.salePrice;
+      if (price !== null) {
+        estimatedSubtotal += rawItem.orderedQty * price;
+      }
+
+      orderItems.push({
+        id: crypto.randomUUID(),
+        fruitId: summary.fruit.id,
+        fruitName: summary.fruit.name,
+        emoji: summary.fruit.emoji,
+        unit: summary.fruit.saleUnit,
+        orderedQty: rawItem.orderedQty,
+        actualQty: null,
+        unitPrice: price,
+        separated: false,
+        itemNotes: rawItem.itemNotes.trim(),
+      });
+    }
+
+    let deliveryFee =
+      data.fulfillmentType === "delivery" ? state.settings.defaultDeliveryFee : 0;
+    if (
+      data.fulfillmentType === "delivery" &&
+      state.settings.freeDeliveryMinOrder !== null &&
+      estimatedSubtotal >= state.settings.freeDeliveryMinOrder
+    ) {
+      deliveryFee = 0;
+    }
+
+    let createdOrder!: Order;
+    await storage.update((draft) => {
+      const customerId = upsertCustomerHelper(draft.customers, {
+        name: data.customerName,
+        phone: data.customerPhone,
+        address: data.address,
+        neighborhood: data.neighborhood,
+        deliveryFee,
+      });
+
+      createdOrder = {
+        id: crypto.randomUUID(),
+        fairId: activeFair.id,
+        customerId,
+        customerName: data.customerName.trim(),
+        customerPhone: data.customerPhone.trim(),
+        source: "online_catalog",
+        orderType:
+          draft.settings.catalogStatus === "ready_stock_only"
+            ? "ready_stock"
+            : "preorder",
+        fulfillmentType: data.fulfillmentType,
+        address: data.address.trim(),
+        neighborhood: data.neighborhood.trim(),
+        deliveryFee,
+        discount: 0,
+        status: "pending",
+        paymentStatus: "unpaid",
+        paymentMethod: null,
+        notes: data.notes.trim(),
+        items: orderItems,
+        createdAt: new Date().toISOString(),
+      };
+      draft.orders.unshift(createdOrder);
+    });
+
+    res.status(201).json({ order: createdOrder });
+  });
+
+  // --- PROTECTED ADMIN API ---
+  app.get("/api/admin/state", requireAdmin, (_req, res) => {
+    const state = storage.getState();
+    res.json({
+      ...state,
+      settings: toPublicSettings(),
+      usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
+    });
+  });
+
+  app.patch("/api/admin/settings", requireAdmin, async (req, res) => {
+    const body = req.body || {};
+    let newToken: string | undefined;
+
+    await storage.update((draft) => {
+      if (typeof body.storeName === "string" && body.storeName.trim()) {
+        draft.settings.storeName = body.storeName.trim();
+      }
+      if (typeof body.tagline === "string") {
+        draft.settings.tagline = body.tagline.trim();
+      }
+      if (typeof body.whatsapp === "string") {
+        draft.settings.whatsapp = body.whatsapp.trim();
+      }
+      if (typeof body.pixKey === "string") {
+        draft.settings.pixKey = body.pixKey.trim();
+      }
+      if (typeof body.pixReceiver === "string") {
+        draft.settings.pixReceiver = body.pixReceiver.trim();
+      }
+      if (typeof body.defaultDeliveryFee === "number" && body.defaultDeliveryFee >= 0) {
+        draft.settings.defaultDeliveryFee = roundCurrency(body.defaultDeliveryFee);
+      }
+      if (body.freeDeliveryMinOrder === null || typeof body.freeDeliveryMinOrder === "number") {
+        draft.settings.freeDeliveryMinOrder =
+          body.freeDeliveryMinOrder && body.freeDeliveryMinOrder > 0
+            ? roundCurrency(body.freeDeliveryMinOrder)
+            : null;
+      }
+      if (typeof body.defaultMarginPercent === "number" && body.defaultMarginPercent >= 0) {
+        draft.settings.defaultMarginPercent = body.defaultMarginPercent;
+      }
+      if (["open", "ready_stock_only", "closed"].includes(body.catalogStatus)) {
+        draft.settings.catalogStatus = body.catalogStatus;
+      }
+      if (typeof body.catalogBannerNote === "string") {
+        draft.settings.catalogBannerNote = body.catalogBannerNote.trim();
+      }
+      if (typeof body.newPin === "string" && body.newPin.trim().length >= 4) {
+        draft.settings.adminPin = body.newPin.trim();
+        newToken = createToken(getActivePin());
+      }
+    });
+
+    res.json({ settings: toPublicSettings(), newToken });
+  });
+
+  // --- FAIRS (CICLOS DE TERÇA-FEIRA) ---
+  app.post("/api/admin/fairs", requireAdmin, async (req, res) => {
+    const { name, date, copyPlannedExtras, resetAfterPurchasePrices } = req.body || {};
+    if (!name || !date) {
+      res.status(400).json({ message: "Informe nome e data da feira." });
+      return;
+    }
+
+    let created!: FairCycle;
+    await storage.update((draft) => {
+      const prevActive = draft.fairs.find((f) => f.id === draft.activeFairId);
+      created = {
+        id: crypto.randomUUID(),
+        name: String(name).trim(),
+        date: String(date).trim(),
+        status: "planning",
+        plannedExtras:
+          copyPlannedExtras && prevActive ? { ...prevActive.plannedExtras } : {},
+        notes: "",
+        createdAt: new Date().toISOString(),
+      };
+      draft.fairs.unshift(created);
+      draft.activeFairId = created.id;
+
+      if (resetAfterPurchasePrices) {
+        for (const fruit of draft.fruits) {
+          if (fruit.pricingMode === "after_purchase") {
+            fruit.salePrice = null;
+          }
+        }
+      }
+    });
+
+    res.status(201).json(created);
+  });
+
+  app.patch("/api/admin/fairs/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    let updated: FairCycle | undefined;
+
+    await storage.update((draft) => {
+      if (body.activate === true && draft.fairs.some((f) => f.id === id)) {
+        draft.activeFairId = id;
+      }
+      const fair = draft.fairs.find((f) => f.id === id);
+      if (!fair) return;
+      if (typeof body.name === "string" && body.name.trim()) fair.name = body.name.trim();
+      if (typeof body.date === "string" && body.date.trim()) fair.date = body.date.trim();
+      if (["planning", "buying", "separating", "completed"].includes(body.status)) {
+        fair.status = body.status;
+      }
+      if (typeof body.notes === "string") fair.notes = body.notes;
+      if (body.plannedExtras && typeof body.plannedExtras === "object") {
+        fair.plannedExtras = { ...fair.plannedExtras, ...body.plannedExtras };
+      }
+      updated = fair;
+    });
+
+    if (!updated) {
+      res.status(404).json({ message: "Feira não encontrada." });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete("/api/admin/fairs/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const state = storage.getState();
+    if (state.fairs.length <= 1) {
+      res.status(400).json({ message: "É necessário manter pelo menos uma feira cadastrada." });
+      return;
+    }
+
+    await storage.update((draft) => {
+      draft.fairs = draft.fairs.filter((f) => f.id !== id);
+      draft.batches = draft.batches.filter((b) => b.fairId !== id);
+      draft.orders = draft.orders.filter((o) => o.fairId !== id);
+      draft.wastes = draft.wastes.filter((w) => w.fairId !== id);
+      draft.expenses = draft.expenses.filter((e) => e.fairId !== id);
+      if (draft.activeFairId === id) {
+        draft.activeFairId = draft.fairs[0].id;
+      }
+    });
+
+    res.json({ ok: true });
+  });
+
+  // --- FRUITS CATALOG ---
+  app.post("/api/admin/fruits", requireAdmin, async (req, res) => {
+    const parsed = fruitInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: parsed.error.issues[0]?.message || "Dados inválidos." });
+      return;
+    }
+    let createdId = "";
+    await storage.update((draft) => {
+      const item = {
+        ...parsed.data,
+        id: crypto.randomUUID(),
+      };
+      createdId = item.id;
+      draft.fruits.push(item);
+    });
+    res.status(201).json({ id: createdId });
+  });
+
+  app.patch("/api/admin/fruits/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    let found = false;
+
+    await storage.update((draft) => {
+      const fruit = draft.fruits.find((f) => f.id === id);
+      if (!fruit) return;
+      found = true;
+
+      if (typeof body.name === "string" && body.name.trim()) fruit.name = body.name.trim();
+      if (typeof body.emoji === "string" && body.emoji.trim()) fruit.emoji = body.emoji.trim();
+      if (body.category) fruit.category = body.category;
+      if (body.saleUnit) fruit.saleUnit = body.saleUnit;
+      if (typeof body.stepQty === "number" && body.stepQty > 0) fruit.stepQty = body.stepQty;
+      if (body.pricingMode) fruit.pricingMode = body.pricingMode;
+      if (body.salePrice === null || typeof body.salePrice === "number") {
+        fruit.salePrice =
+          body.salePrice !== null ? roundCurrency(body.salePrice) : null;
+      }
+      if (body.targetMarginPercent === null || typeof body.targetMarginPercent === "number") {
+        fruit.targetMarginPercent = body.targetMarginPercent;
+      }
+      if (typeof body.availableInCatalog === "boolean") {
+        fruit.availableInCatalog = body.availableInCatalog;
+      }
+      if (typeof body.notes === "string") fruit.notes = body.notes;
+      if (typeof body.active === "boolean") fruit.active = body.active;
+
+      // Propagate newly defined price to unpaid orders of the active fair if requested
+      if (body.syncOpenOrdersPrice && fruit.salePrice !== null) {
+        const targetFairId = body.fairId || draft.activeFairId;
+        for (const order of draft.orders) {
+          if (
+            order.fairId === targetFairId &&
+            order.status !== "cancelled" &&
+            order.paymentStatus === "unpaid"
+          ) {
+            for (const item of order.items) {
+              if (
+                item.fruitId === fruit.id &&
+                (body.overwriteExistingOrderPrices || item.unitPrice === null)
+              ) {
+                item.unitPrice = fruit.salePrice;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    if (!found) {
+      res.status(404).json({ message: "Fruta não encontrada." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/fruits/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      const used =
+        draft.orders.some((o) => o.items.some((i) => i.fruitId === id)) ||
+        draft.batches.some((b) => b.fruitId === id);
+      if (used) {
+        const f = draft.fruits.find((x) => x.id === id);
+        if (f) {
+          f.active = false;
+          f.availableInCatalog = false;
+        }
+      } else {
+        draft.fruits = draft.fruits.filter((f) => f.id !== id);
+      }
+    });
+    res.json({ ok: true });
+  });
+
+  // --- BATCHES (COMPRAS DE LOTES / CEASA) ---
+  app.post("/api/admin/batches", requireAdmin, async (req, res) => {
+    const parsed = batchInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: parsed.error.issues[0]?.message || "Dados inválidos." });
+      return;
+    }
+
+    const data = parsed.data;
+    if (data.mode === "kg" && (!data.weightKg || data.weightKg <= 0)) {
+      res.status(400).json({ message: "Informe o peso comprado em quilos." });
+      return;
+    }
+    if (data.mode === "unit" && (!data.quantityUnits || data.quantityUnits <= 0)) {
+      res.status(400).json({ message: "Informe a quantidade de unidades/bandejas compradas." });
+      return;
+    }
+
+    let created!: PurchaseBatch;
+    await storage.update((draft) => {
+      const fruit = draft.fruits.find((f) => f.id === data.fruitId);
+      if (!fruit) throw new Error("Fruta não encontrada");
+
+      const costPerKg =
+        data.weightKg && data.weightKg > 0
+          ? roundCurrency(data.totalPrice / data.weightKg)
+          : null;
+      const costPerUnit =
+        data.quantityUnits && data.quantityUnits > 0
+          ? roundCurrency(data.totalPrice / data.quantityUnits)
+          : null;
+
+      created = {
+        id: crypto.randomUUID(),
+        fairId: data.fairId,
+        fruitId: fruit.id,
+        fruitName: fruit.name,
+        saleUnit: fruit.saleUnit,
+        mode: data.mode,
+        quantityUnits: data.quantityUnits,
+        weightKg: data.weightKg,
+        totalPrice: roundCurrency(data.totalPrice),
+        costPerKg,
+        costPerUnit,
+        supplier: data.supplier.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      draft.batches.unshift(created);
+
+      if (data.applySuggestedPrice && data.applySuggestedPrice > 0) {
+        const newPrice = roundCurrency(data.applySuggestedPrice);
+        fruit.salePrice = newPrice;
+        for (const order of draft.orders) {
+          if (
+            order.fairId === data.fairId &&
+            order.status !== "cancelled" &&
+            order.paymentStatus === "unpaid"
+          ) {
+            for (const item of order.items) {
+              if (item.fruitId === fruit.id && item.unitPrice === null) {
+                item.unitPrice = newPrice;
+              }
+            }
+          }
+        }
+      }
+    });
+
+    res.status(201).json(created);
+  });
+
+  app.delete("/api/admin/batches/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.batches = draft.batches.filter((b) => b.id !== id);
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/batches", requireAdmin, async (req, res) => {
+    const fairId = String(req.query.fairId || "");
+    const mode = req.query.mode as string | undefined;
+    if (!fairId) {
+      res.status(400).json({ message: "Informe a feira." });
+      return;
+    }
+    await storage.update((draft) => {
+      draft.batches = draft.batches.filter((b) => {
+        if (b.fairId !== fairId) return true;
+        if (mode && b.mode !== mode) return true;
+        return false;
+      });
+    });
+    res.json({ ok: true });
+  });
+
+  // --- ORDERS (ENCOMENDAS & PRONTA ENTREGA) ---
+  app.post("/api/admin/orders", requireAdmin, async (req, res) => {
+    const parsed = orderInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: parsed.error.issues[0]?.message || "Dados inválidos." });
+      return;
+    }
+    const data = parsed.data;
+    let created!: Order;
+
+    await storage.update((draft) => {
+      const customerId = upsertCustomerHelper(draft.customers, {
+        customerId: data.customerId,
+        name: data.customerName,
+        phone: data.customerPhone,
+        address: data.address,
+        neighborhood: data.neighborhood,
+        deliveryFee: data.deliveryFee,
+      });
+
+      const items: OrderItem[] = data.items.map((raw) => {
+        const fruit = draft.fruits.find((f) => f.id === raw.fruitId);
+        return {
+          id: raw.id || crypto.randomUUID(),
+          fruitId: raw.fruitId,
+          fruitName: fruit?.name || "Fruta",
+          emoji: fruit?.emoji || "🍎",
+          unit: fruit?.saleUnit || "kg",
+          orderedQty: raw.orderedQty,
+          actualQty: raw.actualQty ?? null,
+          unitPrice:
+            raw.unitPrice !== undefined ? raw.unitPrice : fruit?.salePrice ?? null,
+          separated: raw.separated ?? false,
+          itemNotes: raw.itemNotes || "",
+        };
+      });
+
+      created = {
+        id: crypto.randomUUID(),
+        fairId: data.fairId,
+        customerId,
+        customerName: data.customerName.trim(),
+        customerPhone: data.customerPhone.trim(),
+        source: data.source,
+        orderType: data.orderType,
+        fulfillmentType: data.fulfillmentType,
+        address: data.address.trim(),
+        neighborhood: data.neighborhood.trim(),
+        deliveryFee: roundCurrency(data.deliveryFee),
+        discount: roundCurrency(data.discount),
+        status: data.status,
+        paymentStatus: data.paymentStatus,
+        paymentMethod: data.paymentMethod,
+        notes: data.notes.trim(),
+        items,
+        createdAt: new Date().toISOString(),
+      };
+      draft.orders.unshift(created);
+    });
+
+    res.status(201).json(created);
+  });
+
+  app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    let updated: Order | undefined;
+
+    await storage.update((draft) => {
+      const order = draft.orders.find((o) => o.id === id);
+      if (!order) return;
+
+      if (typeof body.customerName === "string" && body.customerName.trim()) {
+        order.customerName = body.customerName.trim();
+      }
+      if (typeof body.customerPhone === "string") {
+        order.customerPhone = body.customerPhone.trim();
+      }
+      if (body.orderType) order.orderType = body.orderType;
+      if (body.fulfillmentType) order.fulfillmentType = body.fulfillmentType;
+      if (typeof body.address === "string") order.address = body.address.trim();
+      if (typeof body.neighborhood === "string") {
+        order.neighborhood = body.neighborhood.trim();
+      }
+      if (typeof body.deliveryFee === "number" && body.deliveryFee >= 0) {
+        order.deliveryFee = roundCurrency(body.deliveryFee);
+      }
+      if (typeof body.discount === "number" && body.discount >= 0) {
+        order.discount = roundCurrency(body.discount);
+      }
+      if (body.status) order.status = body.status;
+      if (body.paymentStatus) order.paymentStatus = body.paymentStatus;
+      if (body.paymentMethod !== undefined) order.paymentMethod = body.paymentMethod;
+      if (typeof body.notes === "string") order.notes = body.notes.trim();
+
+      if (Array.isArray(body.items)) {
+        order.items = body.items.map((raw: any) => {
+          const fruit = draft.fruits.find((f) => f.id === raw.fruitId);
+          return {
+            id: raw.id || crypto.randomUUID(),
+            fruitId: raw.fruitId,
+            fruitName: raw.fruitName || fruit?.name || "Fruta",
+            emoji: raw.emoji || fruit?.emoji || "🍎",
+            unit: raw.unit || fruit?.saleUnit || "kg",
+            orderedQty: Number(raw.orderedQty) || 0,
+            actualQty:
+              raw.actualQty === null || raw.actualQty === undefined || raw.actualQty === ""
+                ? null
+                : Number(raw.actualQty),
+            unitPrice:
+              raw.unitPrice === null || raw.unitPrice === undefined || raw.unitPrice === ""
+                ? null
+                : roundCurrency(Number(raw.unitPrice)),
+            separated: Boolean(raw.separated),
+            itemNotes: String(raw.itemNotes || ""),
+          };
+        });
+      }
+
+      updated = order;
+    });
+
+    if (!updated) {
+      res.status(404).json({ message: "Pedido não encontrado." });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete("/api/admin/orders/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.orders = draft.orders.filter((o) => o.id !== id);
+    });
+    res.json({ ok: true });
+  });
+
+  // --- CUSTOMERS ---
+  app.patch("/api/admin/customers/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    await storage.update((draft) => {
+      const c = draft.customers.find((x) => x.id === id);
+      if (!c) return;
+      if (typeof body.name === "string" && body.name.trim()) c.name = body.name.trim();
+      if (typeof body.phone === "string") c.phone = body.phone.trim();
+      if (typeof body.address === "string") c.address = body.address.trim();
+      if (typeof body.neighborhood === "string") c.neighborhood = body.neighborhood.trim();
+      if (typeof body.defaultDeliveryFee === "number") {
+        c.defaultDeliveryFee = roundCurrency(body.defaultDeliveryFee);
+      }
+      if (typeof body.notes === "string") c.notes = body.notes;
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/customers/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.customers = draft.customers.filter((c) => c.id !== id);
+    });
+    res.json({ ok: true });
+  });
+
+  // --- WASTES (QUEBRAS / PERDAS) ---
+  app.post("/api/admin/wastes", requireAdmin, async (req, res) => {
+    const { fairId, fruitId, quantity, reason, notes } = req.body || {};
+    if (!fairId || !fruitId || !quantity || quantity <= 0) {
+      res.status(400).json({ message: "Informe a fruta e a quantidade perdida." });
+      return;
+    }
+
+    let created!: WasteRecord;
+    await storage.update((draft) => {
+      const fruit = draft.fruits.find((f) => f.id === fruitId);
+      const fair = draft.fairs.find((f) => f.id === fairId);
+      if (!fruit || !fair) throw new Error("Fruta ou feira inválida");
+
+      const { fruitSummaries } = computeFairAnalytics(
+        draft,
+        fair,
+        draft.batches,
+        draft.orders,
+        draft.wastes,
+        draft.expenses
+      );
+      const summary = fruitSummaries.find((s) => s.fruit.id === fruitId);
+      const unitCost = summary?.avgCostInSaleUnit ?? 0;
+      const estimatedCostLost = roundCurrency(Number(quantity) * unitCost);
+
+      created = {
+        id: crypto.randomUUID(),
+        fairId,
+        fruitId: fruit.id,
+        fruitName: fruit.name,
+        unit: fruit.saleUnit,
+        quantity: Number(quantity),
+        reason: reason || "spoiled",
+        estimatedCostLost,
+        notes: String(notes || "").trim(),
+        createdAt: new Date().toISOString(),
+      };
+      draft.wastes.unshift(created);
+    });
+
+    res.status(201).json(created);
+  });
+
+  app.delete("/api/admin/wastes/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.wastes = draft.wastes.filter((w) => w.id !== id);
+    });
+    res.json({ ok: true });
+  });
+
+  // --- EXTRA EXPENSES (COMBUSTÍVEL, EMBALAGENS, ETC.) ---
+  app.post("/api/admin/expenses", requireAdmin, async (req, res) => {
+    const { fairId, description, category, amount } = req.body || {};
+    if (!fairId || !description || !amount || Number(amount) <= 0) {
+      res.status(400).json({ message: "Informe a descrição e o valor da despesa." });
+      return;
+    }
+
+    let created!: ExtraExpense;
+    await storage.update((draft) => {
+      created = {
+        id: crypto.randomUUID(),
+        fairId,
+        description: String(description).trim(),
+        category: category || "other",
+        amount: roundCurrency(Number(amount)),
+        createdAt: new Date().toISOString(),
+      };
+      draft.expenses.unshift(created);
+    });
+
+    res.status(201).json(created);
+  });
+
+  app.delete("/api/admin/expenses/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.expenses = draft.expenses.filter((e) => e.id !== id);
+    });
+    res.json({ ok: true });
+  });
+
+  // --- BACKUP & RESTORE ---
+  app.get("/api/admin/backup", requireAdmin, (_req, res) => {
+    const state = storage.getState();
+    const { adminPin: _pin, ...safeSettings } = state.settings;
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="backup-feira-da-bibi-${new Date().toISOString().slice(0, 10)}.json"`
+    );
+    res.json({ ...state, settings: safeSettings });
+  });
+
+  app.post("/api/admin/restore", requireAdmin, async (req, res) => {
+    const body = req.body;
+    if (!body || !Array.isArray(body.fairs) || !Array.isArray(body.fruits)) {
+      res.status(400).json({ message: "Arquivo de backup inválido." });
+      return;
+    }
+    const currentPin = storage.getState().settings.adminPin;
+    await storage.replaceState({
+      ...body,
+      settings: { ...(body.settings || {}), adminPin: currentPin },
+    });
+    res.json({ ok: true });
+  });
+}

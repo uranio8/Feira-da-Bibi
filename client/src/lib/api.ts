@@ -1,0 +1,307 @@
+import {
+  computeOrderTotals,
+  DatabaseState,
+  FairCycle,
+  getEffectiveItemQty,
+  Order,
+  PublicSettings,
+  SALE_UNIT_SHORT,
+  SaleUnit,
+} from "@shared/schema";
+import { FairFinancialSummary, FruitFairSummary } from "@shared/analytics";
+
+const TOKEN_KEY = "feira_da_bibi_token";
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAuthToken(token: string | null) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+export interface AdminStateResponse extends Omit<DatabaseState, "settings"> {
+  settings: PublicSettings;
+  usingDefaultPin: boolean;
+}
+
+export async function apiRequest<T = any>(
+  url: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    ...(options.body ? { "Content-Type": "application/json" } : {}),
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+  });
+
+  if (res.status === 401 && !url.includes("/api/auth/login")) {
+    setAuthToken(null);
+    window.dispatchEvent(new CustomEvent("feira:unauthorized"));
+  }
+
+  if (!res.ok) {
+    let message = "Erro na comunicação com o servidor.";
+    try {
+      const errJson = await res.json();
+      if (errJson?.message) message = errJson.message;
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+// Formatting & parsing helpers (Brazilian locale)
+export function formatCurrency(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(value);
+}
+
+export function formatQty(value: number | null | undefined, unit: SaleUnit): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const decimals = unit === "kg" ? (Number.isInteger(value) ? 1 : 3) : Number.isInteger(value) ? 0 : 2;
+  const formatted = new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: unit === "kg" ? (Number.isInteger(value * 10) ? 1 : 3) : 0,
+    maximumFractionDigits: decimals,
+  }).format(value);
+  return `${formatted} ${SALE_UNIT_SHORT[unit] || unit}`;
+}
+
+export function formatWeightKg(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return (
+    new Intl.NumberFormat("pt-BR", {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+    }).format(value) + " kg"
+  );
+}
+
+export function formatDateBR(dateStr: string): string {
+  if (!dateStr) return "";
+  const [y, m, d] = dateStr.split("-");
+  if (!y || !m || !d) return dateStr;
+  return `${d}/${m}/${y}`;
+}
+
+export function parseDecimalInput(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s/g, "").replace(",", ".");
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function getNextTuesdayFrom(baseDateStr?: string): { dateStr: string; label: string } {
+  const base = baseDateStr ? new Date(`${baseDateStr}T12:00:00`) : new Date();
+  if (baseDateStr) {
+    base.setDate(base.getDate() + 7);
+  } else {
+    const day = base.getDay();
+    const diff = day <= 2 ? 2 - day : 9 - day;
+    base.setDate(base.getDate() + diff);
+  }
+  const yyyy = base.getFullYear();
+  const mm = String(base.getMonth() + 1).padStart(2, "0");
+  const dd = String(base.getDate()).padStart(2, "0");
+  return {
+    dateStr: `${yyyy}-${mm}-${dd}`,
+    label: `Feira de Terça · ${dd}/${mm}`,
+  };
+}
+
+export function cleanWhatsAppNumber(phone: string): string | null {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 10) return null;
+  return digits.startsWith("55") ? digits : `55${digits}`;
+}
+
+export function openWhatsAppChat(phone: string, text: string): boolean {
+  const clean = cleanWhatsAppNumber(phone);
+  if (!clean) return false;
+  const url = `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+  return true;
+}
+
+// WhatsApp message builders
+export function buildCustomerBillWhatsApp(
+  order: Order,
+  fair: FairCycle,
+  settings: PublicSettings
+): string {
+  const totals = computeOrderTotals(order);
+  const lines: string[] = [];
+  lines.push(
+    `Olá, *${order.customerName}*! 🍃 Segue o resumo do seu pedido na *${settings.storeName}* (${formatDateBR(fair.date)}):`
+  );
+  lines.push("");
+
+  for (const item of order.items) {
+    const qty = getEffectiveItemQty(item);
+    const pricePart =
+      item.unitPrice !== null
+        ? ` × ${formatCurrency(item.unitPrice)} = *${formatCurrency(qty * item.unitPrice)}*`
+        : " *(preço em apuração)*";
+    const notePart = item.itemNotes ? ` _(${item.itemNotes})_` : "";
+    lines.push(
+      `• ${item.emoji} ${item.fruitName}: ${formatQty(qty, item.unit)}${pricePart}${notePart}`
+    );
+  }
+
+  lines.push("");
+  if (order.fulfillmentType === "delivery") {
+    lines.push(
+      totals.deliveryFee > 0
+        ? `🚚 Entrega a domicílio: *${formatCurrency(totals.deliveryFee)}*`
+        : `🚚 Entrega a domicílio: *Grátis*`
+    );
+    if (order.address) {
+      lines.push(
+        `📍 Endereço: ${order.address}${order.neighborhood ? ` (${order.neighborhood})` : ""}`
+      );
+    }
+  } else {
+    lines.push(`🏪 Modalidade: *Retirada no local*`);
+  }
+
+  if (totals.discount > 0) {
+    lines.push(`🎁 Desconto: -${formatCurrency(totals.discount)}`);
+  }
+
+  lines.push(`*Total a pagar: ${formatCurrency(totals.total)}*`);
+  lines.push("");
+
+  if (order.paymentStatus === "paid") {
+    lines.push(`✅ *Pagamento já confirmado!* Muito obrigado!`);
+  } else if (settings.pixKey) {
+    lines.push(`💳 *Chave Pix:* ${settings.pixKey}`);
+    if (settings.pixReceiver) {
+      lines.push(`👤 *Favorecido:* ${settings.pixReceiver}`);
+    }
+    lines.push(`_(Assim que fizer o Pix, pode nos mandar o comprovante por aqui!)_`);
+  }
+
+  lines.push("");
+  lines.push(`Muito obrigado pela preferência! 🍓🍍`);
+  return lines.join("\n");
+}
+
+export function buildReadyStockWhatsApp(
+  summaries: FruitFairSummary[],
+  fair: FairCycle,
+  settings: PublicSettings,
+  catalogUrl: string
+): string {
+  const available = summaries.filter((s) => s.availableReadyStockQty > 0);
+  const lines: string[] = [];
+  lines.push(`*${settings.storeName} 🍃 — Pronta Entrega (${formatDateBR(fair.date)})*`);
+  lines.push(`Frutas fresquinhas selecionadas disponíveis hoje em quantidade limitada:`);
+  lines.push("");
+
+  for (const s of available) {
+    const price = s.activeSalePrice ?? s.suggestedSalePrice;
+    const priceText =
+      price !== null ? ` — *${formatCurrency(price)}/${SALE_UNIT_SHORT[s.fruit.saleUnit]}*` : "";
+    lines.push(
+      `${s.fruit.emoji} *${s.fruit.name}*: ${formatQty(s.availableReadyStockQty, s.fruit.saleUnit)} disponíveis${priceText}`
+    );
+  }
+
+  lines.push("");
+  lines.push(`📲 Responda aqui no WhatsApp para reservar ou peça pelo link:`);
+  lines.push(catalogUrl);
+  return lines.join("\n");
+}
+
+export function buildShoppingListWhatsApp(
+  summaries: FruitFairSummary[],
+  fair: FairCycle
+): string {
+  const toBuy = summaries.filter((s) => s.targetBuyQty > 0 || s.boughtQtyInSaleUnit > 0);
+  const lines: string[] = [];
+  lines.push(`*🛒 Lista de Compras CEASA — ${fair.name} (${formatDateBR(fair.date)})*`);
+  lines.push("");
+
+  for (const s of toBuy) {
+    const status =
+      s.missingToBuyQty <= 0
+        ? `✅ Comprado (${formatQty(s.boughtQtyInSaleUnit, s.fruit.saleUnit)})`
+        : `⏳ Falta comprar *${formatQty(s.missingToBuyQty, s.fruit.saleUnit)}* (Encomendas: ${formatQty(
+            s.orderedPreorderQty,
+            s.fruit.saleUnit
+          )}${
+            s.plannedExtraQty > 0
+              ? ` + Extra: ${formatQty(s.plannedExtraQty, s.fruit.saleUnit)}`
+              : ""
+          })`;
+    lines.push(`• ${s.fruit.emoji} *${s.fruit.name}*: ${status}`);
+  }
+
+  return lines.join("\n");
+}
+
+export function buildExecutiveSummaryWhatsApp(
+  financial: FairFinancialSummary,
+  summaries: FruitFairSummary[],
+  settings: PublicSettings
+): string {
+  const lines: string[] = [];
+  lines.push(
+    `*📊 Fechamento ${settings.storeName} — ${financial.fair.name} (${formatDateBR(
+      financial.fair.date
+    )})*`
+  );
+  lines.push("");
+  lines.push(`📦 Pedidos ativos: *${financial.activeOrdersCount}* (${financial.deliveredOrdersCount} entregues)`);
+  lines.push(`💰 Faturamento Total: *${formatCurrency(financial.grossOrdersRevenue)}*`);
+  lines.push(`   ├ Recebido: ${formatCurrency(financial.paidRevenue)}`);
+  lines.push(`   └ A receber: ${formatCurrency(financial.unpaidRevenue)}`);
+  lines.push("");
+  lines.push(`🛒 Total Investido: *${formatCurrency(financial.totalInvested)}*`);
+  lines.push(`   ├ Frutas (Lotes): ${formatCurrency(financial.totalFruitPurchaseCost)}`);
+  lines.push(`   └ Despesas extras: ${formatCurrency(financial.totalExtraExpenses)}`);
+  if (financial.totalWasteCost > 0) {
+    lines.push(`⚠️ Quebras / Perdas: ${formatCurrency(financial.totalWasteCost)}`);
+  }
+  if (financial.remainingStockSaleValue > 0) {
+    lines.push(
+      `🧺 Sobra em Pronta Entrega (valor de venda): ${formatCurrency(
+        financial.remainingStockSaleValue
+      )}`
+    );
+  }
+  lines.push("");
+  lines.push(
+    `✨ *Resultado Líquido: ${formatCurrency(financial.netProfit)}* (${financial.netMarginPercent}%)`
+  );
+
+  const bought = summaries.filter((s) => s.batchCount > 0);
+  if (bought.length > 0) {
+    lines.push("");
+    lines.push(`*Custo Médio por Fruta:*`);
+    for (const b of bought) {
+      lines.push(
+        `• ${b.fruit.name}: ${formatCurrency(b.avgCostInSaleUnit)}/${SALE_UNIT_SHORT[b.fruit.saleUnit]} → Venda: ${formatCurrency(b.activeSalePrice)}`
+      );
+    }
+  }
+  return lines.join("\n");
+}
