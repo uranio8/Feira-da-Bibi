@@ -780,6 +780,67 @@ export function OverviewTab({
         </div>
       </div>
 
+      {/* Arte de Divulgação */}
+      <div className="bg-white rounded-3xl border border-slate-200/90 p-4 sm:p-5 shadow-xs grid grid-cols-1 sm:grid-cols-4 gap-4 items-center">
+        <img
+          src="/arte-feira-da-bibi.jpg"
+          alt="Arte de divulgação Feira da Bibi"
+          className="w-full max-w-[220px] mx-auto sm:col-span-1 rounded-2xl border border-slate-200 shadow-sm"
+        />
+        <div className="sm:col-span-3 space-y-3">
+          <div>
+            <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
+              Arte de Divulgação
+            </h3>
+            <p className="text-xs text-slate-500">
+              Ela já aparece no topo do Cardápio Online. Baixe para postar no Status/Instagram ou compartilhe junto com o link de pedidos.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <a
+              href="/arte-feira-da-bibi.jpg"
+              download="arte-feira-da-bibi.jpg"
+              className="h-10 px-3 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <Download size={14} /> Baixar Arte
+            </a>
+            <button
+              type="button"
+              onClick={async () => {
+                const text = `🍃 ${state.settings.storeName} — Frutas sob encomenda toda terça-feira! Faça seu pedido: ${catalogUrl}`;
+                try {
+                  const blob = await (await fetch("/arte-feira-da-bibi.jpg")).blob();
+                  const file = new File([blob], "arte-feira-da-bibi.jpg", { type: blob.type });
+                  const nav: any = navigator;
+                  if (nav.canShare && nav.canShare({ files: [file] })) {
+                    await nav.share({ files: [file], text });
+                    return;
+                  }
+                } catch {
+                  /* fallback abaixo */
+                }
+                window.open(
+                  `https://wa.me/?text=${encodeURIComponent(text)}`,
+                  "_blank",
+                  "noopener,noreferrer"
+                );
+              }}
+              className="h-10 px-3 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <ExternalLink size={14} /> Compartilhar Arte + Link
+            </button>
+            <button
+              type="button"
+              onClick={copyCatalogLink}
+              className="h-10 px-3 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+              {copiedLink ? "Copiado!" : "Copiar Link"}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Historical Fairs Comparison */}
       {state.fairs.length > 1 && (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-3">

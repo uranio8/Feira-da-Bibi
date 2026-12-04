@@ -325,6 +325,40 @@ export function PublicCatalogPage() {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+        {/* Arte oficial de divulgação */}
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden grid grid-cols-1 sm:grid-cols-5">
+          <img
+            src="/arte-feira-da-bibi.jpg"
+            alt="Feira da Bibi — Frutas sob encomenda, toda terça-feira, entregas a domicílio"
+            className="w-full sm:col-span-2 h-auto object-cover"
+            loading="eager"
+          />
+          <div className="sm:col-span-3 p-5 flex flex-col justify-center gap-3">
+            <span className="self-start text-[11px] font-extrabold uppercase tracking-wider bg-brand-lime text-brand-leaf px-2.5 py-0.5 rounded-full">
+              Toda terça-feira
+            </span>
+            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight">
+              Frutas fresquinhas selecionadas, entregues na sua casa 🍓🥭
+            </h2>
+            <ul className="text-sm text-slate-600 space-y-1">
+              <li>🧺 Monte seu pedido aqui embaixo em poucos toques</li>
+              <li>⚖️ Frutas no quilo são pesadas na hora — você paga o peso exato</li>
+              <li>🚚 Entregas a domicílio ou retirada</li>
+            </ul>
+            <button
+              onClick={() =>
+                openWhatsAppChat(
+                  data.settings.whatsapp,
+                  `Olá! Vim pelo cardápio da ${data.settings.storeName} 🍃`
+                )
+              }
+              className="self-start inline-flex items-center gap-2 px-4 h-10 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white font-bold text-xs"
+            >
+              <Send size={14} /> WhatsApp {data.settings.whatsapp}
+            </button>
+          </div>
+        </div>
+
         {data.settings.catalogStatus === "closed" ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 shadow-sm">
             <h2 className="font-display text-xl font-extrabold text-slate-900">
