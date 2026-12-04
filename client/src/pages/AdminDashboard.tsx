@@ -4,6 +4,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Scale,
+  FileSpreadsheet,
   SlidersHorizontal,
   Wifi,
   WifiOff,
@@ -25,6 +26,7 @@ import { OverviewTab } from "@/components/OverviewTab";
 import { OrdersTab } from "@/components/OrdersTab";
 import { PurchasesStockTab } from "@/components/PurchasesStockTab";
 import { SeparationBillingTab } from "@/components/SeparationBillingTab";
+import { SpreadsheetExportTab } from "@/components/SpreadsheetExportTab";
 import { CatalogSettingsTab } from "@/components/CatalogSettingsTab";
 
 export function AdminDashboard() {
@@ -43,7 +45,7 @@ export function AdminDashboard() {
       setToast({ msg, type });
       setTimeout(() => {
         setToast((curr) => (curr?.msg === msg ? null : curr));
-      }, 3200);
+      }, 2800);
     },
     []
   );
@@ -139,7 +141,7 @@ export function AdminDashboard() {
 
   const { activeFair, financial, fruitSummaries } = analytics;
 
-  const navItems = [
+  const desktopNavItems = [
     {
       id: "overview",
       label: "Caixa & Lucro",
@@ -169,13 +171,23 @@ export function AdminDashboard() {
       badge: financial.unpaidOrdersCount,
     },
     {
+      id: "spread",
+      label: "Planilha / Spread",
+      shortLabel: "Spread",
+      icon: FileSpreadsheet,
+      badge: 0,
+    },
+    {
       id: "more",
       label: "Catálogo & Ajustes",
-      shortLabel: "Catálogo",
+      shortLabel: "Ajustes",
       icon: SlidersHorizontal,
       badge: 0,
     },
   ];
+
+  // 5 spacious items on mobile bottom bar (Catálogo & Ajustes sits cleanly in the mobile top bar)
+  const mobileBottomItems = desktopNavItems.slice(0, 5);
 
   return (
     <div className="min-h-screen bg-brand-cream pb-24 md:pb-12">
@@ -207,7 +219,7 @@ export function AdminDashboard() {
                 <h1 className="font-display text-base sm:text-xl font-extrabold text-slate-900 truncate">
                   {state.settings.storeName}
                 </h1>
-                <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[140px]">
+                <span className="hidden xs:inline-block sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[130px]">
                   {activeFair.name}
                 </span>
               </div>
@@ -237,17 +249,32 @@ export function AdminDashboard() {
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-brand-red/25 text-brand-red hover:bg-brand-redSoft text-xs font-bold transition"
+              title="Abrir Cardápio Online"
             >
               <ExternalLink size={13} />
-              <span className="hidden xs:inline sm:inline">Cardápio</span>
+              <span className="hidden sm:inline">Cardápio</span>
             </a>
+
+            {/* Mobile Catálogo & Ajustes button */}
+            <button
+              onClick={() => handleNavigate("more")}
+              className={`md:hidden h-8 px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+                activeTab === "more"
+                  ? "bg-brand-leaf text-white border-brand-leaf"
+                  : "border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+              title="Catálogo & Ajustes"
+            >
+              <SlidersHorizontal size={14} />
+              <span>Catálogo</span>
+            </button>
 
             <button
               onClick={() => {
                 setAuthToken(null);
                 setAuthenticated(false);
               }}
-              className="h-8 sm:h-9 px-2.5 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-xs font-bold flex items-center gap-1"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 text-xs font-bold flex items-center gap-1"
               title="Sair"
             >
               <LogOut size={14} />
@@ -258,15 +285,15 @@ export function AdminDashboard() {
 
         {/* Desktop Navigation Tabs */}
         <div className="hidden md:block max-w-6xl mx-auto px-4 pb-2.5">
-          <nav className="flex items-center gap-1.5">
-            {navItems.map((item) => {
+          <nav className="flex items-center gap-1.5 flex-wrap">
+            {desktopNavItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   onClick={() => handleNavigate(item.id)}
-                  className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition ${
                     active
                       ? "bg-brand-leaf text-white shadow-xs"
                       : "text-slate-600 hover:bg-slate-100"
@@ -392,6 +419,17 @@ export function AdminDashboard() {
           />
         )}
 
+        {activeTab === "spread" && (
+          <SpreadsheetExportTab
+            state={state}
+            activeFair={activeFair}
+            fruitSummaries={fruitSummaries}
+            onRefresh={fetchState}
+            onNavigateTab={handleNavigate}
+            notify={notify}
+          />
+        )}
+
         {activeTab === "more" && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl border border-slate-200/80 p-1.5 grid grid-cols-2 gap-1.5 shadow-xs max-w-md">
@@ -431,7 +469,7 @@ export function AdminDashboard() {
 
       {/* Spacious 5-Tab Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/98 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
-        {navItems.map((item) => {
+        {mobileBottomItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (

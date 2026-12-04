@@ -248,18 +248,25 @@ export function OverviewTab({
 
         <div className="grid grid-cols-2 sm:flex items-center gap-2">
           <button
+            onClick={() => onNavigateTab("spread")}
+            className="col-span-2 sm:col-span-1 h-9 px-3 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
+          >
+            <ArrowRight size={14} />
+            <span>Extrair p/ Planilha (Spread)</span>
+          </button>
+          <button
             onClick={copyExecutiveSummary}
             className="h-9 px-3 rounded-xl border border-brand-leaf/25 text-brand-leaf hover:bg-brand-leafSoft text-xs font-bold flex items-center justify-center gap-1.5 transition"
           >
             {copiedExec ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copiedExec ? "Copiado!" : "Copiar Fechamento"}</span>
+            <span>{copiedExec ? "Copiado!" : "Copiar WhatsApp"}</span>
           </button>
           <button
             onClick={exportCsvOrders}
             className="h-9 px-3 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
           >
             <Download size={14} />
-            <span>Planilha Excel</span>
+            <span>Pedidos CSV</span>
           </button>
         </div>
       </div>
