@@ -550,7 +550,7 @@ export function registerRoutes(app: Express) {
       if (typeof body.notes === "string") fruit.notes = body.notes;
       if (typeof body.active === "boolean") fruit.active = body.active;
 
-      // Propagate newly defined price to unpaid orders of the active fair if requested
+      // Propagate newly defined price to all unpaid orders of the active fair
       if (body.syncOpenOrdersPrice && fruit.salePrice !== null) {
         const targetFairId = body.fairId || draft.activeFairId;
         for (const order of draft.orders) {
@@ -560,10 +560,7 @@ export function registerRoutes(app: Express) {
             order.paymentStatus === "unpaid"
           ) {
             for (const item of order.items) {
-              if (
-                item.fruitId === fruit.id &&
-                (body.overwriteExistingOrderPrices || item.unitPrice === null)
-              ) {
+              if (item.fruitId === fruit.id) {
                 item.unitPrice = fruit.salePrice;
               }
             }
@@ -657,7 +654,7 @@ export function registerRoutes(app: Express) {
             order.paymentStatus === "unpaid"
           ) {
             for (const item of order.items) {
-              if (item.fruitId === fruit.id && item.unitPrice === null) {
+              if (item.fruitId === fruit.id) {
                 item.unitPrice = newPrice;
               }
             }
