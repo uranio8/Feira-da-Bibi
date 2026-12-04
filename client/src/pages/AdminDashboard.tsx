@@ -139,7 +139,7 @@ export function AdminDashboard() {
     );
   }
 
-  const { activeFair, financial, fruitSummaries } = analytics;
+  const { activeFair, financial, fruitSummaries, avgCostByFruitId } = analytics;
 
   const desktopNavItems = [
     {
@@ -414,6 +414,7 @@ export function AdminDashboard() {
           <SeparationBillingTab
             state={state}
             activeFair={activeFair}
+            avgCostByFruitId={avgCostByFruitId}
             onRefresh={fetchState}
             notify={notify}
           />

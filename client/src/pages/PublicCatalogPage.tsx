@@ -50,7 +50,9 @@ export function PublicCatalogPage() {
   const [data, setData] = useState<CatalogPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [cart, setCart] = useState<Record<string, { qty: number; note: string }>>({});
+  const [cart, setCart] = useState<
+    Record<string, { qty: number; orderUnit: SaleUnit; note: string }>
+  >({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   // Customer checkout fields
@@ -77,17 +79,30 @@ export function PublicCatalogPage() {
       .filter(([, v]) => v.qty > 0)
       .map(([fruitId, v]) => {
         const fruit = data.fruits.find((f) => f.id === fruitId);
-        return fruit ? { fruit, qty: v.qty, note: v.note } : null;
+        return fruit
+          ? { fruit, qty: v.qty, orderUnit: v.orderUnit || fruit.saleUnit, note: v.note }
+          : null;
       })
-      .filter(Boolean) as Array<{ fruit: CatalogFruit; qty: number; note: string }>;
+      .filter(Boolean) as Array<{
+      fruit: CatalogFruit;
+      qty: number;
+      orderUnit: SaleUnit;
+      note: string;
+    }>;
   }, [cart, data]);
 
   const cartTotals = useMemo(() => {
-    if (!data) return { subtotal: 0, delivery: 0, total: 0, hasDynamicPrice: false };
+    if (!data)
+      return {
+        subtotal: 0,
+        delivery: 0,
+        total: 0,
+        hasDynamicPrice: false,
+      };
     let subtotal = 0;
     let hasDynamicPrice = false;
     for (const entry of cartEntries) {
-      if (entry.fruit.salePrice !== null) {
+      if (entry.fruit.salePrice !== null && entry.orderUnit === entry.fruit.saleUnit) {
         subtotal += entry.qty * entry.fruit.salePrice;
       } else {
         hasDynamicPrice = true;
@@ -112,26 +127,51 @@ export function PublicCatalogPage() {
 
   const adjustQty = (fruit: CatalogFruit, delta: number) => {
     setCart((prev) => {
-      const current = prev[fruit.id]?.qty || 0;
-      let next = Math.round((current + delta) * 1000) / 1000;
+      const currentObj = prev[fruit.id];
+      const activeUnit =
+        currentObj?.orderUnit || (fruit.saleUnit === "kg" ? "un" : fruit.saleUnit);
+      const step = activeUnit === "un" ? 1 : fruit.stepQty;
+      const actualDelta = delta > 0 ? step : -step;
+      const current = currentObj?.qty || 0;
+      let next = Math.round((current + actualDelta) * 1000) / 1000;
       if (next < 0) next = 0;
       if (
         data?.settings.catalogStatus === "ready_stock_only" &&
+        activeUnit === fruit.saleUnit &&
         next > fruit.availableReadyStockQty
       ) {
         next = fruit.availableReadyStockQty;
       }
       return {
         ...prev,
-        [fruit.id]: { qty: next, note: prev[fruit.id]?.note || "" },
+        [fruit.id]: {
+          qty: next,
+          orderUnit: activeUnit,
+          note: currentObj?.note || "",
+        },
       };
     });
+  };
+
+  const toggleCatalogOrderUnit = (fruit: CatalogFruit, nextUnit: SaleUnit) => {
+    setCart((prev) => ({
+      ...prev,
+      [fruit.id]: {
+        qty: prev[fruit.id]?.qty || 0,
+        orderUnit: nextUnit,
+        note: prev[fruit.id]?.note || "",
+      },
+    }));
   };
 
   const updateItemNote = (fruitId: string, note: string) => {
     setCart((prev) => ({
       ...prev,
-      [fruitId]: { qty: prev[fruitId]?.qty || 0, note },
+      [fruitId]: {
+        qty: prev[fruitId]?.qty || 0,
+        orderUnit: prev[fruitId]?.orderUnit || "un",
+        note,
+      },
     }));
   };
 
@@ -152,6 +192,7 @@ export function PublicCatalogPage() {
           notes,
           items: cartEntries.map((x) => ({
             fruitId: x.fruit.id,
+            orderUnit: x.orderUnit,
             orderedQty: x.qty,
             itemNotes: x.note,
           })),
@@ -193,9 +234,10 @@ export function PublicCatalogPage() {
       `👤 *Cliente:* ${submittedOrder.customerName}`,
       ...submittedOrder.items.map(
         (i: any) =>
-          `• ${i.emoji} ${i.fruitName}: ${formatQty(i.orderedQty, i.unit)}${
-            i.itemNotes ? ` (${i.itemNotes})` : ""
-          }`
+          `• ${i.emoji} ${i.fruitName}: ${formatQty(
+            i.orderedQty,
+            i.orderUnit || i.unit
+          )}${i.itemNotes ? ` (${i.itemNotes})` : ""}`
       ),
       "",
       submittedOrder.fulfillmentType === "delivery"
@@ -368,18 +410,50 @@ export function PublicCatalogPage() {
                     </div>
 
                     <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {fruit.saleUnit === "kg" && (
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <span className="text-slate-500 font-medium">Pedir por:</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleCatalogOrderUnit(fruit, "un")}
+                            className={`px-2 py-0.5 rounded-md font-bold transition ${
+                              (cart[fruit.id]?.orderUnit || "un") === "un"
+                                ? "bg-sky-100 text-sky-900 border border-sky-300"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            Unidades
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleCatalogOrderUnit(fruit, "kg")}
+                            className={`px-2 py-0.5 rounded-md font-bold transition ${
+                              cart[fruit.id]?.orderUnit === "kg"
+                                ? "bg-amber-100 text-amber-900 border border-amber-300"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            Quilo (kg)
+                          </button>
+                        </div>
+                      )}
+
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-slate-500">
                           {selectedQty > 0
-                            ? `Na sacola: ${formatQty(selectedQty, fruit.saleUnit)}`
-                            : `Pedir em ${unitShort}`}
+                            ? `Na sacola: ${formatQty(
+                                selectedQty,
+                                cart[fruit.id]?.orderUnit ||
+                                  (fruit.saleUnit === "kg" ? "un" : fruit.saleUnit)
+                              )}`
+                            : `Escolha a quantidade`}
                         </span>
 
                         <div className="flex items-center gap-2">
                           {selectedQty > 0 && (
                             <button
                               type="button"
-                              onClick={() => adjustQty(fruit, -fruit.stepQty)}
+                              onClick={() => adjustQty(fruit, -1)}
                               className="w-9 h-9 rounded-xl border border-slate-300 bg-white text-slate-700 flex items-center justify-center hover:bg-slate-100"
                             >
                               <Minus size={16} />
@@ -387,11 +461,11 @@ export function PublicCatalogPage() {
                           )}
                           <button
                             type="button"
-                            onClick={() => adjustQty(fruit, fruit.stepQty)}
+                            onClick={() => adjustQty(fruit, 1)}
                             className="h-9 px-3.5 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-bold flex items-center gap-1"
                           >
                             <Plus size={15} />
-                            {selectedQty > 0 ? `+${fruit.stepQty}` : "Adicionar"}
+                            {selectedQty > 0 ? "Mais" : "Adicionar"}
                           </button>
                         </div>
                       </div>
@@ -454,17 +528,23 @@ export function PublicCatalogPage() {
             </div>
 
             <div className="bg-slate-50 rounded-2xl p-3.5 space-y-1.5 text-xs">
-              {cartEntries.map(({ fruit, qty, note }) => (
+              {cartEntries.map(({ fruit, qty, orderUnit, note }) => (
                 <div key={fruit.id} className="flex justify-between gap-2">
                   <span>
                     <strong>
                       {fruit.emoji} {fruit.name}
                     </strong>{" "}
-                    ({formatQty(qty, fruit.saleUnit)})
+                    ({formatQty(qty, orderUnit)})
                     {note ? ` · ${note}` : ""}
                   </span>
                   <span className="font-mono font-semibold">
-                    {fruit.salePrice !== null
+                    {orderUnit !== fruit.saleUnit && fruit.saleUnit === "kg"
+                      ? `Pesado na hora (${
+                          fruit.salePrice !== null
+                            ? `${formatCurrency(fruit.salePrice)}/kg`
+                            : "preço do dia"
+                        })`
+                      : fruit.salePrice !== null
                       ? formatCurrency(qty * fruit.salePrice)
                       : "Preço do dia"}
                   </span>

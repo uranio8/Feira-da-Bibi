@@ -179,6 +179,36 @@ export function CatalogSettingsTab({
   if (mode === "catalog") {
     return (
       <div className="space-y-6">
+        {/* Load Official Spreadsheet Table Banner */}
+        <div className="bg-emerald-50 border border-emerald-200 rounded-3xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="font-display font-bold text-sm text-emerald-950">
+              📋 Tabela de Valores Oficial da Planilha Feira da Bibi
+            </p>
+            <p className="text-xs text-emerald-800">
+              Carregue com 1 clique todas as 26 frutas e preços da sua planilha (Abacate, Manga Tommy/Kate, Mamão Formosa/Papaia, Cajá, Murici, Milho, etc.).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await apiRequest("/api/admin/fruits/load-official-table", {
+                  method: "POST",
+                  body: JSON.stringify({ replaceClean: true }),
+                });
+                await onRefresh();
+                notify("Tabela oficial de 26 frutas carregada com sucesso!");
+              } catch (e: any) {
+                notify(e.message, "error");
+              }
+            }}
+            className="h-10 px-4 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold shrink-0"
+          >
+            Carregar Tabela da Planilha
+          </button>
+        </div>
+
         {/* Add New Fruit Card */}
         <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-sm space-y-4">
           <div className="flex items-center gap-2">

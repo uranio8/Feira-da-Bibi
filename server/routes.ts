@@ -1,6 +1,6 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import crypto from "crypto";
-import { storage } from "./storage.js";
+import { storage, createBibiOfficialFruits } from "./storage.js";
 import {
   batchInputSchema,
   Customer,
@@ -249,8 +249,9 @@ export function registerRoutes(app: Express) {
         return;
       }
 
+      const reqUnit = rawItem.orderUnit || summary.fruit.saleUnit;
       const price = summary.fruit.salePrice;
-      if (price !== null) {
+      if (price !== null && reqUnit === summary.fruit.saleUnit) {
         estimatedSubtotal += rawItem.orderedQty * price;
       }
 
@@ -260,8 +261,10 @@ export function registerRoutes(app: Express) {
         fruitName: summary.fruit.name,
         emoji: summary.fruit.emoji,
         unit: summary.fruit.saleUnit,
+        orderUnit: reqUnit,
         orderedQty: rawItem.orderedQty,
         actualQty: null,
+        customUnitCost: null,
         unitPrice: price,
         separated: false,
         itemNotes: rawItem.itemNotes.trim(),
@@ -431,6 +434,12 @@ export function registerRoutes(app: Express) {
       if (body.plannedExtras && typeof body.plannedExtras === "object") {
         fair.plannedExtras = { ...fair.plannedExtras, ...body.plannedExtras };
       }
+      if (body.shoppingChecked && typeof body.shoppingChecked === "object") {
+        fair.shoppingChecked = {
+          ...(fair.shoppingChecked || {}),
+          ...body.shoppingChecked,
+        };
+      }
       updated = fair;
     });
 
@@ -464,6 +473,36 @@ export function registerRoutes(app: Express) {
   });
 
   // --- FRUITS CATALOG ---
+  app.post("/api/admin/fruits/load-official-table", requireAdmin, async (req, res) => {
+    const replaceClean = Boolean(req.body?.replaceClean);
+    await storage.update((draft) => {
+      const official = createBibiOfficialFruits();
+      const hasAnyReferences = draft.orders.length > 0 || draft.batches.length > 0;
+      if (replaceClean && !hasAnyReferences) {
+        draft.fruits = official;
+        return;
+      }
+      for (const off of official) {
+        const existing = draft.fruits.find(
+          (f) => normalizeText(f.name) === normalizeText(off.name)
+        );
+        if (existing) {
+          existing.saleUnit = off.saleUnit;
+          existing.salePrice = off.salePrice;
+          existing.pricingMode = off.pricingMode;
+          existing.emoji = off.emoji;
+          existing.notes = off.notes;
+          existing.active = true;
+          existing.availableInCatalog = true;
+        } else {
+          draft.fruits.push(off);
+        }
+      }
+      draft.fruits.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+    });
+    res.json({ ok: true });
+  });
+
   app.post("/api/admin/fruits", requireAdmin, async (req, res) => {
     const parsed = fruitInputSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -677,14 +716,17 @@ export function registerRoutes(app: Express) {
 
       const items: OrderItem[] = data.items.map((raw) => {
         const fruit = draft.fruits.find((f) => f.id === raw.fruitId);
+        const saleUnit = fruit?.saleUnit || "kg";
         return {
           id: raw.id || crypto.randomUUID(),
           fruitId: raw.fruitId,
           fruitName: fruit?.name || "Fruta",
           emoji: fruit?.emoji || "🍎",
-          unit: fruit?.saleUnit || "kg",
+          unit: saleUnit,
+          orderUnit: raw.orderUnit || saleUnit,
           orderedQty: raw.orderedQty,
           actualQty: raw.actualQty ?? null,
+          customUnitCost: raw.customUnitCost ?? null,
           unitPrice:
             raw.unitPrice !== undefined ? raw.unitPrice : fruit?.salePrice ?? null,
           separated: raw.separated ?? false,
@@ -753,17 +795,25 @@ export function registerRoutes(app: Express) {
       if (Array.isArray(body.items)) {
         order.items = body.items.map((raw: any) => {
           const fruit = draft.fruits.find((f) => f.id === raw.fruitId);
+          const saleUnit = raw.unit || fruit?.saleUnit || "kg";
           return {
             id: raw.id || crypto.randomUUID(),
             fruitId: raw.fruitId,
             fruitName: raw.fruitName || fruit?.name || "Fruta",
             emoji: raw.emoji || fruit?.emoji || "🍎",
-            unit: raw.unit || fruit?.saleUnit || "kg",
+            unit: saleUnit,
+            orderUnit: raw.orderUnit || saleUnit,
             orderedQty: Number(raw.orderedQty) || 0,
             actualQty:
               raw.actualQty === null || raw.actualQty === undefined || raw.actualQty === ""
                 ? null
                 : Number(raw.actualQty),
+            customUnitCost:
+              raw.customUnitCost === null ||
+              raw.customUnitCost === undefined ||
+              raw.customUnitCost === ""
+                ? null
+                : roundCurrency(Number(raw.customUnitCost)),
             unitPrice:
               raw.unitPrice === null || raw.unitPrice === undefined || raw.unitPrice === ""
                 ? null

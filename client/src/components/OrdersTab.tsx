@@ -22,8 +22,10 @@ import {
   computeOrderTotals,
   FairCycle,
   getEffectiveItemQty,
+  isPendingScaleWeight,
   normalizeText,
   Order,
+  OrderReqUnit,
   SALE_UNIT_SHORT,
 } from "@shared/schema";
 import { FruitFairSummary } from "@shared/analytics";
@@ -39,6 +41,7 @@ interface OrdersTabProps {
 interface DraftOrderItem {
   id?: string;
   fruitId: string;
+  orderUnit: OrderReqUnit;
   orderedQtyStr: string;
   unitPriceStr: string;
   itemNotes: string;
@@ -121,6 +124,7 @@ export function OrdersTab({
         ? [
             {
               fruitId: firstFruit.id,
+              orderUnit: firstFruit.saleUnit === "kg" ? "un" : firstFruit.saleUnit,
               orderedQtyStr: "1",
               unitPriceStr:
                 firstFruit.salePrice !== null
@@ -149,6 +153,7 @@ export function OrdersTab({
       order.items.map((i) => ({
         id: i.id,
         fruitId: i.fruitId,
+        orderUnit: i.orderUnit || i.unit,
         orderedQtyStr: String(i.orderedQty).replace(".", ","),
         unitPriceStr: i.unitPrice !== null ? String(i.unitPrice).replace(".", ",") : "",
         itemNotes: i.itemNotes || "",
@@ -173,6 +178,7 @@ export function OrdersTab({
       ...prev,
       {
         fruitId: nextFruit.id,
+        orderUnit: nextFruit.saleUnit === "kg" ? "un" : nextFruit.saleUnit,
         orderedQtyStr: "1",
         unitPriceStr:
           nextFruit.salePrice !== null ? String(nextFruit.salePrice).replace(".", ",") : "",
@@ -189,6 +195,7 @@ export function OrdersTab({
           ? {
               ...row,
               fruitId: newFruitId,
+              orderUnit: f ? (f.saleUnit === "kg" ? "un" : f.saleUnit) : "kg",
               unitPriceStr:
                 f?.salePrice !== null && f?.salePrice !== undefined
                   ? String(f.salePrice).replace(".", ",")
@@ -217,8 +224,10 @@ export function OrdersTab({
         return {
           id: row.id,
           fruitId: row.fruitId,
+          orderUnit: row.orderUnit,
           orderedQty: qty,
           actualQty: existingItem?.actualQty ?? null,
+          customUnitCost: existingItem?.customUnitCost ?? null,
           separated: existingItem?.separated ?? false,
           unitPrice: price,
           itemNotes: row.itemNotes,
@@ -440,6 +449,8 @@ export function OrdersTab({
                   {/* Items list */}
                   <div className="bg-slate-50 rounded-2xl p-3 space-y-1.5">
                     {order.items.map((item) => {
+                      const reqUnit = item.orderUnit || item.unit;
+                      const pendingScale = isPendingScaleWeight(item);
                       const qty = getEffectiveItemQty(item);
                       return (
                         <div
@@ -451,7 +462,13 @@ export function OrdersTab({
                               {item.emoji} {item.fruitName}
                             </span>{" "}
                             <span className="font-mono text-slate-600">
-                              ({formatQty(qty, item.unit)})
+                              (
+                              {reqUnit !== item.unit && item.unit === "kg"
+                                ? pendingScale
+                                  ? `${formatQty(item.orderedQty, reqUnit)}`
+                                  : `${formatQty(item.orderedQty, reqUnit)} → ${formatQty(qty, "kg")}`
+                                : formatQty(qty, item.unit)}
+                              )
                             </span>
                             {item.itemNotes && (
                               <span className="text-xs italic text-amber-700 ml-1.5">
@@ -460,7 +477,11 @@ export function OrdersTab({
                             )}
                           </div>
                           <span className="font-mono font-semibold text-slate-800 shrink-0">
-                            {item.unitPrice !== null ? (
+                            {pendingScale ? (
+                              <span className="text-[11px] text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-md font-sans font-bold">
+                                Pesar kg
+                              </span>
+                            ) : item.unitPrice !== null ? (
                               formatCurrency(qty * item.unitPrice)
                             ) : (
                               <span className="text-[11px] text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md">
@@ -711,9 +732,9 @@ export function OrdersTab({
                         className="p-3 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2"
                       >
                         <div className="grid grid-cols-12 gap-2 items-end">
-                          <div className="col-span-12 sm:col-span-5">
+                          <div className="col-span-12 sm:col-span-4">
                             <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                              Fruta
+                               Produto
                             </label>
                             <select
                               value={row.fruitId}
@@ -722,15 +743,43 @@ export function OrdersTab({
                             >
                               {activeFruits.map((f) => (
                                 <option key={f.id} value={f.id}>
-                                  {f.emoji} {f.name} ({SALE_UNIT_SHORT[f.saleUnit]})
+                                  {f.emoji} {f.name}
                                 </option>
                               ))}
                             </select>
                           </div>
 
-                          <div className="col-span-5 sm:col-span-3">
+                          <div className="col-span-4 sm:col-span-3">
                             <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                              Qtd ({unitLabel})
+                              Tipo Pedido
+                            </label>
+                            {fruit?.saleUnit === "kg" ? (
+                              <select
+                                value={row.orderUnit}
+                                onChange={(e) =>
+                                  setItems((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx
+                                        ? { ...r, orderUnit: e.target.value as OrderReqUnit }
+                                        : r
+                                    )
+                                  )
+                                }
+                                className="w-full h-10 px-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+                              >
+                                <option value="un">Unidades</option>
+                                <option value="kg">Kg</option>
+                              </select>
+                            ) : (
+                              <div className="h-10 px-2.5 rounded-xl border border-slate-200 bg-slate-100 flex items-center text-xs font-semibold text-slate-600">
+                                {unitLabel}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="col-span-3 sm:col-span-2">
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                              Qtd
                             </label>
                             <input
                               type="text"
@@ -743,14 +792,14 @@ export function OrdersTab({
                                   )
                                 )
                               }
-                              placeholder="Ex: 1,5"
+                              placeholder="Ex: 4"
                               className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
                             />
                           </div>
 
-                          <div className="col-span-5 sm:col-span-3">
+                          <div className="col-span-3 sm:col-span-2">
                             <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                              Preço/{unitLabel} (R$)
+                              Venda/{unitLabel}
                             </label>
                             <input
                               type="text"
@@ -763,8 +812,8 @@ export function OrdersTab({
                                   )
                                 )
                               }
-                              placeholder="A definir"
-                              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono"
+                              placeholder="R$"
+                              className="w-full h-10 px-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
                             />
                           </div>
 

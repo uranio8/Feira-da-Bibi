@@ -260,6 +260,20 @@ export function PurchasesStockTab({
     }
   };
 
+  const handleToggleShoppingOk = async (fruitId: string, current: boolean) => {
+    try {
+      await apiRequest(`/api/admin/fairs/${activeFair.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          shoppingChecked: { [fruitId]: !current },
+        }),
+      });
+      await onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+
   const handleUpdatePlannedExtra = async (fruitId: string, rawVal: string) => {
     const val = Math.max(0, parseDecimalInput(rawVal) ?? 0);
     try {
@@ -396,7 +410,13 @@ export function PurchasesStockTab({
         >
           <ShoppingCart size={15} className="shrink-0" />
           <span className="truncate">
-            Lista CEASA ({fruitSummaries.filter((s) => s.missingToBuyQty > 0).length})
+            Qtd p/ Comprar (
+            {
+              fruitSummaries.filter(
+                (s) => (s.orderedKg > 0 || s.orderedUnits > 0) && !s.shoppingCheckedOk
+              ).length
+            }
+            )
           </span>
         </button>
 
@@ -925,16 +945,16 @@ export function PurchasesStockTab({
         </div>
       )}
 
-      {/* 2. LISTA CONSOLIDADA DE COMPRAS CEASA (Mobile Cards + Desktop Table) */}
+      {/* 2. QUANTIDADE DE PRODUTOS PARA COMPRAR (IGUAL À PLANILHA EXCEL!) */}
       {subTab === "shopping" && (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-display font-bold text-base sm:text-lg text-slate-900">
-                O Que Precisamos Comprar (CEASA)
+                Quantidade de Produtos para Comprar
               </h3>
               <p className="text-xs text-slate-500">
-                Soma todas as encomendas e permite anotar quanto querem comprar a mais.
+                Soma automática dos pedidos em <strong>kg</strong> e em <strong>unidades</strong>. Toque em <strong>OK</strong> conforme for colocando no carrinho na Ceasa!
               </p>
             </div>
             <button
@@ -953,147 +973,86 @@ export function PurchasesStockTab({
             </button>
           </div>
 
-          {/* Mobile Card Layout (Zero Horizontal Scrolling!) */}
-          <div className="md:hidden space-y-2.5">
-            {fruitSummaries.map((s) => (
-              <div
-                key={s.fruit.id}
-                className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                  s.missingToBuyQty > 0
-                    ? "border-amber-300 bg-amber-50/30"
-                    : "border-slate-200 bg-slate-50/40"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-slate-900">
-                    {s.fruit.emoji} {s.fruit.name}
-                  </span>
-                  {s.missingToBuyQty > 0 ? (
-                    <button
-                      onClick={() => jumpToFruitCalculator(s.fruit.id)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-bold text-xs"
-                    >
-                      Comprar {formatQty(s.missingToBuyQty, s.fruit.saleUnit)}
-                    </button>
-                  ) : s.boughtQtyInSaleUnit > 0 ? (
-                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[11px]">
-                      Comprado ✓
-                    </span>
-                  ) : (
-                    <button
-                      onClick={() => jumpToFruitCalculator(s.fruit.id)}
-                      className="text-xs font-bold text-brand-leaf"
-                    >
-                      + Lançar
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 items-center text-xs bg-white rounded-xl p-2.5 border border-slate-200/70">
-                  <div>
-                    <span className="block text-[10px] text-slate-500">Encomendado</span>
-                    <span className="font-mono font-bold text-slate-900">
-                      {formatQty(s.orderedPreorderQty, s.fruit.saleUnit)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[10px] text-slate-500">Comprar a +</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      defaultValue={
-                        s.plannedExtraQty > 0
-                          ? String(s.plannedExtraQty).replace(".", ",")
-                          : ""
-                      }
-                      onBlur={(e) => handleUpdatePlannedExtra(s.fruit.id, e.target.value)}
-                      placeholder="0"
-                      className="w-full h-7 px-2 rounded-lg border border-slate-300 font-mono text-xs font-bold"
-                    />
-                  </div>
-                  <div className="text-right">
-                    <span className="block text-[10px] text-slate-500">Já Comprado</span>
-                    <span className="font-mono font-bold text-brand-leaf">
-                      {formatQty(s.boughtQtyInSaleUnit, s.fruit.saleUnit)}
-                    </span>
-                  </div>
-                </div>
+          {/* Excel-Style Compact & Mobile-Friendly Table (4 columns fit cleanly on 360px!) */}
+          <div className="rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="grid grid-cols-12 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider border-b border-slate-200">
+              <div className="col-span-5 bg-emerald-100/80 text-emerald-950 px-2.5 sm:px-3.5 py-2.5">
+                Frutas
               </div>
-            ))}
-          </div>
+              <div className="col-span-2 bg-amber-200/85 text-amber-950 px-1.5 py-2.5 text-center">
+                Qtd / kg
+              </div>
+              <div className="col-span-3 bg-sky-200/85 text-sky-950 px-1.5 py-2.5 text-center">
+                Qtd / unid.
+              </div>
+              <div className="col-span-2 bg-slate-100 text-slate-700 px-1.5 py-2.5 text-center">
+                OK
+              </div>
+            </div>
 
-          {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                  <th className="py-2.5 pr-3">Fruta</th>
-                  <th className="py-2.5 px-2">Encomendado</th>
-                  <th className="py-2.5 px-2">Comprar a Mais</th>
-                  <th className="py-2.5 px-2">Meta Total</th>
-                  <th className="py-2.5 px-2">Já Comprado</th>
-                  <th className="py-2.5 pl-2 text-right">Situação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {fruitSummaries.map((s) => (
-                  <tr key={s.fruit.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 pr-3 font-bold text-slate-900">
-                      {s.fruit.emoji} {s.fruit.name}{" "}
-                      <span className="text-xs font-normal text-slate-400">
-                        ({SALE_UNIT_SHORT[s.fruit.saleUnit]})
+            <div className="divide-y divide-slate-200/70">
+              {fruitSummaries.map((s) => {
+                const hasDemand = s.orderedKg > 0 || s.orderedUnits > 0;
+                return (
+                  <div
+                    key={s.fruit.id}
+                    className={`grid grid-cols-12 items-stretch text-xs sm:text-sm transition ${
+                      s.shoppingCheckedOk ? "opacity-65" : ""
+                    }`}
+                  >
+                    <div
+                      onClick={() => jumpToFruitCalculator(s.fruit.id)}
+                      className="col-span-5 bg-emerald-50/70 hover:bg-emerald-100/60 cursor-pointer px-2.5 sm:px-3.5 py-2.5 flex flex-col justify-center min-w-0"
+                      title="Toque para lançar quanto pagou nesta fruta"
+                    >
+                      <span
+                        className={`font-bold text-slate-900 truncate ${
+                          s.shoppingCheckedOk ? "line-through" : ""
+                        }`}
+                      >
+                        {s.fruit.emoji} {s.fruit.name}
                       </span>
-                    </td>
-                    <td className="py-3 px-2 font-mono font-semibold text-slate-800">
-                      {formatQty(s.orderedPreorderQty, s.fruit.saleUnit)}
-                    </td>
-                    <td className="py-3 px-2">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        defaultValue={
-                          s.plannedExtraQty > 0
-                            ? String(s.plannedExtraQty).replace(".", ",")
-                            : ""
-                        }
-                        onBlur={(e) =>
-                          handleUpdatePlannedExtra(s.fruit.id, e.target.value)
-                        }
-                        placeholder="0"
-                        className="w-20 h-8 px-2 rounded-lg border border-slate-300 bg-white font-mono text-xs font-semibold"
-                      />
-                    </td>
-                    <td className="py-3 px-2 font-mono font-bold text-slate-900">
-                      {formatQty(s.targetBuyQty, s.fruit.saleUnit)}
-                    </td>
-                    <td className="py-3 px-2 font-mono text-brand-leaf font-bold">
-                      {formatQty(s.boughtQtyInSaleUnit, s.fruit.saleUnit)}
-                    </td>
-                    <td className="py-3 pl-2 text-right">
-                      {s.missingToBuyQty > 0 ? (
-                        <button
-                          onClick={() => jumpToFruitCalculator(s.fruit.id)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold text-xs"
-                        >
-                          Falta {formatQty(s.missingToBuyQty, s.fruit.saleUnit)} → Lançar
-                        </button>
-                      ) : s.boughtQtyInSaleUnit > 0 ? (
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-xs">
-                          Comprado ✓
+                      {s.boughtQtyInSaleUnit > 0 ? (
+                        <span className="text-[10px] font-semibold text-brand-leaf">
+                          Já lançado: {formatCurrency(s.avgCostInSaleUnit)}/
+                          {SALE_UNIT_SHORT[s.fruit.saleUnit]}
                         </span>
-                      ) : (
-                        <button
-                          onClick={() => jumpToFruitCalculator(s.fruit.id)}
-                          className="text-xs text-slate-400 hover:text-brand-leaf font-semibold"
-                        >
-                          + Lançar compra
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      ) : hasDemand ? (
+                        <span className="text-[10px] text-rose-700 font-semibold">
+                          Toque p/ lançar custo
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="col-span-2 bg-amber-100/55 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
+                      {s.orderedKg > 0 ? s.orderedKg : ""}
+                    </div>
+
+                    <div className="col-span-3 bg-sky-100/60 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
+                      {s.orderedUnits > 0 ? s.orderedUnits : ""}
+                    </div>
+
+                    <div className="col-span-2 bg-white flex items-center justify-center p-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleShoppingOk(s.fruit.id, s.shoppingCheckedOk)
+                        }
+                        className={`w-full h-8 rounded-lg text-xs font-extrabold transition ${
+                          s.shoppingCheckedOk
+                            ? "bg-brand-emerald text-white shadow-2xs"
+                            : hasDemand
+                            ? "border-2 border-slate-300 text-slate-500 hover:border-brand-emerald"
+                            : "border border-slate-200 text-slate-300"
+                        }`}
+                      >
+                        {s.shoppingCheckedOk ? "ok ✓" : "ok"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

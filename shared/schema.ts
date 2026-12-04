@@ -3,13 +3,16 @@ import { z } from "zod";
 export const SALE_UNITS = ["kg", "un", "bandeja", "maco", "duzia", "fatia"] as const;
 export type SaleUnit = (typeof SALE_UNITS)[number];
 
+export const ORDER_UNITS = ["kg", "un", "bandeja", "maco", "duzia", "fatia"] as const;
+export type OrderReqUnit = (typeof ORDER_UNITS)[number];
+
 export const SALE_UNIT_LABELS: Record<SaleUnit, string> = {
   kg: "Quilo (kg)",
   un: "Unidade (un)",
   bandeja: "Bandeja",
   maco: "Maço / Penca",
   duzia: "Dúzia",
-  fatia: "Fatia / Banda",
+  fatia: "Pacote / Porção",
 };
 
 export const SALE_UNIT_SHORT: Record<SaleUnit, string> = {
@@ -18,7 +21,7 @@ export const SALE_UNIT_SHORT: Record<SaleUnit, string> = {
   bandeja: "band.",
   maco: "maço",
   duzia: "dz",
-  fatia: "fatia",
+  fatia: "pct",
 };
 
 export interface AppSettings {
@@ -68,7 +71,8 @@ export interface FairCycle {
   name: string;
   date: string; // YYYY-MM-DD
   status: "planning" | "buying" | "separating" | "completed";
-  plannedExtras: Record<string, number>; // fruitId -> planned extra qty in saleUnit
+  plannedExtras: Record<string, number>; // fruitId -> planned extra qty
+  shoppingChecked?: Record<string, boolean>; // fruitId -> "ok" check on shopping list!
   notes: string;
   createdAt: string;
 }
@@ -80,8 +84,8 @@ export interface PurchaseBatch {
   fruitName: string;
   saleUnit: SaleUnit;
   mode: "unit" | "kg";
-  quantityUnits: number | null; // number of units/trays/boxes in saleUnit when mode === 'unit'
-  weightKg: number | null; // total weight in kg
+  quantityUnits: number | null;
+  weightKg: number | null;
   totalPrice: number;
   costPerKg: number | null;
   costPerUnit: number | null;
@@ -94,10 +98,12 @@ export interface OrderItem {
   fruitId: string;
   fruitName: string;
   emoji: string;
-  unit: SaleUnit;
-  orderedQty: number;
-  actualQty: number | null;
-  unitPrice: number | null;
+  unit: SaleUnit; // Billing unit of the fruit (e.g. 'kg' for Manga Tommy, 'bandeja' for Morango)
+  orderUnit?: OrderReqUnit; // How the customer asked for it! E.g. 'un' ("4 mangas") even when unit === 'kg'!
+  orderedQty: number; // Quantity requested in orderUnit (e.g. 4 unidades, or 2 kg)
+  actualQty: number | null; // Weighed KG on the scale (e.g. 2.20 kg) or actual separated units!
+  customUnitCost?: number | null; // Optional manual override for CUSTO/KG on this line (like Excel Pessoal!)
+  unitPrice: number | null; // VENDA/KG or VENDA/UN
   separated: boolean;
   itemNotes: string;
 }
@@ -166,8 +172,8 @@ export const WASTE_REASON_LABELS: Record<WasteRecord["reason"], string> = {
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExtraExpense["category"], string> = {
-  freight: "Combustível / Frete",
-  packaging: "Sacolas / Bandejas / Etiquetas",
+  freight: "Combustível / Ida à Ceasa",
+  packaging: "Sacolas / Bandejas / Embalagens",
   helper: "Ajudante / Entregador",
   other: "Outros custos",
 };
@@ -180,7 +186,9 @@ export const loginSchema = z.object({
 export const fruitInputSchema = z.object({
   name: z.string().min(1, "Informe o nome da fruta"),
   emoji: z.string().default("🍎"),
-  category: z.enum(["frutas_dia", "especiais", "citricas", "tropicais", "outros"]).default("frutas_dia"),
+  category: z
+    .enum(["frutas_dia", "especiais", "citricas", "tropicais", "outros"])
+    .default("frutas_dia"),
   saleUnit: z.enum(SALE_UNITS).default("kg"),
   stepQty: z.number().positive().default(1),
   pricingMode: z.enum(["fixed", "after_purchase"]).default("fixed"),
@@ -205,8 +213,10 @@ export const batchInputSchema = z.object({
 export const orderItemInputSchema = z.object({
   id: z.string().optional(),
   fruitId: z.string().min(1),
+  orderUnit: z.enum(ORDER_UNITS).optional(),
   orderedQty: z.number().positive("Quantidade deve ser maior que zero"),
   actualQty: z.number().nonnegative().nullable().optional(),
+  customUnitCost: z.number().nonnegative().nullable().optional(),
   unitPrice: z.number().nonnegative().nullable().optional(),
   separated: z.boolean().optional(),
   itemNotes: z.string().optional().default(""),
@@ -224,7 +234,9 @@ export const orderInputSchema = z.object({
   neighborhood: z.string().default(""),
   deliveryFee: z.number().nonnegative().default(0),
   discount: z.number().nonnegative().default(0),
-  status: z.enum(["pending", "confirmed", "separated", "delivered", "cancelled"]).default("confirmed"),
+  status: z
+    .enum(["pending", "confirmed", "separated", "delivered", "cancelled"])
+    .default("confirmed"),
   paymentStatus: z.enum(["unpaid", "paid"]).default("unpaid"),
   paymentMethod: z.enum(["pix", "cash", "card", "other"]).nullable().default(null),
   notes: z.string().default(""),
@@ -242,6 +254,7 @@ export const publicOrderInputSchema = z.object({
     .array(
       z.object({
         fruitId: z.string().min(1),
+        orderUnit: z.enum(ORDER_UNITS).optional(),
         orderedQty: z.number().positive(),
         itemNotes: z.string().default(""),
       })
@@ -249,30 +262,79 @@ export const publicOrderInputSchema = z.object({
     .min(1, "Escolha pelo menos 1 item no cardápio"),
 });
 
-// Shared calculation helpers
-export function getEffectiveItemQty(item: Pick<OrderItem, "orderedQty" | "actualQty">): number {
-  return item.actualQty !== null && item.actualQty !== undefined ? item.actualQty : item.orderedQty;
+/**
+ * Returns the billing quantity in the fruit's saleUnit (`unit`).
+ * Crucial rule from Wesley's Excel:
+ * - If the fruit is sold by `kg` (`item.unit === 'kg'`), BUT the customer ordered in `unidades` (`item.orderUnit === 'un'`),
+ *   then before weighing (`actualQty === null`) we don't know the exact weight yet (returns null unless weighed, or orderedQty if ordered in kg).
+ *   Once weighed on the scale (`actualQty !== null`, e.g. 2.20 kg for 4 mangoes), billing quantity IS `actualQty` (2.20 kg)!
+ */
+export function isPendingScaleWeight(
+  item: Pick<OrderItem, "unit" | "orderUnit" | "actualQty">
+): boolean {
+  const reqUnit = item.orderUnit || item.unit;
+  return item.unit === "kg" && reqUnit !== "kg" && (item.actualQty === null || item.actualQty === undefined);
 }
 
-export function computeOrderTotals(order: Pick<Order, "items" | "deliveryFee" | "discount" | "fulfillmentType">) {
+export function getEffectiveItemQty(
+  item: Pick<OrderItem, "unit" | "orderUnit" | "orderedQty" | "actualQty">
+): number {
+  if (item.actualQty !== null && item.actualQty !== undefined) {
+    return item.actualQty;
+  }
+  if (isPendingScaleWeight(item)) {
+    return 0; // Waiting to be weighed on scale (e.g. "4 mangas" not weighed yet)
+  }
+  return item.orderedQty;
+}
+
+export function computeOrderTotals(
+  order: Pick<Order, "items" | "deliveryFee" | "discount" | "fulfillmentType">,
+  avgCostByFruitId?: Record<string, number | null>
+) {
   let itemsSubtotal = 0;
+  let itemsCostTotal = 0;
   let hasPendingPrices = false;
+  let hasPendingWeights = false;
+  let hasMissingCosts = false;
+
   for (const item of order.items) {
+    if (isPendingScaleWeight(item)) {
+      hasPendingWeights = true;
+    }
     const qty = getEffectiveItemQty(item);
     if (item.unitPrice === null || item.unitPrice === undefined) {
       hasPendingPrices = true;
     } else {
       itemsSubtotal += qty * item.unitPrice;
     }
+
+    const unitCost =
+      item.customUnitCost !== null && item.customUnitCost !== undefined
+        ? item.customUnitCost
+        : avgCostByFruitId?.[item.fruitId] ?? null;
+
+    if (unitCost !== null && unitCost !== undefined) {
+      itemsCostTotal += qty * unitCost;
+    } else if (qty > 0) {
+      hasMissingCosts = true;
+    }
   }
+
   const delivery = order.fulfillmentType === "delivery" ? order.deliveryFee : 0;
   const total = Math.max(0, itemsSubtotal + delivery - (order.discount || 0));
+  const orderProfit = roundCurrency(itemsSubtotal - (order.discount || 0) - itemsCostTotal);
+
   return {
     itemsSubtotal: roundCurrency(itemsSubtotal),
+    itemsCostTotal: roundCurrency(itemsCostTotal),
+    orderProfit,
     deliveryFee: roundCurrency(delivery),
     discount: roundCurrency(order.discount || 0),
     total: roundCurrency(total),
     hasPendingPrices,
+    hasPendingWeights,
+    hasMissingCosts,
   };
 }
 

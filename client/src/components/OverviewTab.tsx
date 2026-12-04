@@ -504,6 +504,19 @@ export function OverviewTab({
 
             <div className="bg-white/90 border border-slate-200/80 rounded-2xl p-3 space-y-1.5 text-xs">
               <div className="flex justify-between items-center">
+                <span className="text-slate-600">🧺 Lucro nas sacolas (Aba Pessoal):</span>
+                <span
+                  className={`font-mono font-extrabold ${
+                    financial.pessoalBagsProfit >= 0
+                      ? "text-emerald-700"
+                      : "text-amber-800"
+                  }`}
+                >
+                  {financial.pessoalBagsProfit > 0 ? "+" : ""}
+                  {formatCurrency(financial.pessoalBagsProfit)}
+                </span>
+              </div>
+              <div className="flex justify-between items-center">
                 <span className="text-slate-600">💵 Já no bolso agora (Pago − Gasto):</span>
                 <span
                   className={`font-mono font-extrabold ${

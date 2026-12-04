@@ -3,6 +3,7 @@ import {
   DatabaseState,
   FairCycle,
   getEffectiveItemQty,
+  isPendingScaleWeight,
   Order,
   PublicSettings,
   SALE_UNIT_SHORT,
@@ -156,15 +157,28 @@ export function buildCustomerBillWhatsApp(
   lines.push("");
 
   for (const item of order.items) {
+    const reqUnit = item.orderUnit || item.unit;
+    const pendingScale = isPendingScaleWeight(item);
     const qty = getEffectiveItemQty(item);
-    const pricePart =
-      item.unitPrice !== null
-        ? ` × ${formatCurrency(item.unitPrice)} = *${formatCurrency(qty * item.unitPrice)}*`
-        : " *(preço em apuração)*";
+
+    let qtyDesc = "";
+    if (reqUnit !== item.unit && item.unit === "kg") {
+      qtyDesc = pendingScale
+        ? `${formatQty(item.orderedQty, reqUnit)} *(aguardando pesagem)*`
+        : `${formatQty(item.orderedQty, reqUnit)} (${formatQty(qty, "kg")})`;
+    } else {
+      qtyDesc = formatQty(qty, item.unit);
+    }
+
+    const pricePart = pendingScale
+      ? ""
+      : item.unitPrice !== null
+      ? ` × ${formatCurrency(item.unitPrice)}/${SALE_UNIT_SHORT[item.unit]} = *${formatCurrency(
+          qty * item.unitPrice
+        )}*`
+      : " *(preço em apuração)*";
     const notePart = item.itemNotes ? ` _(${item.itemNotes})_` : "";
-    lines.push(
-      `• ${item.emoji} ${item.fruitName}: ${formatQty(qty, item.unit)}${pricePart}${notePart}`
-    );
+    lines.push(`• ${item.emoji} ${item.fruitName}: ${qtyDesc}${pricePart}${notePart}`);
   }
 
   lines.push("");
@@ -236,24 +250,27 @@ export function buildShoppingListWhatsApp(
   summaries: FruitFairSummary[],
   fair: FairCycle
 ): string {
-  const toBuy = summaries.filter((s) => s.targetBuyQty > 0 || s.boughtQtyInSaleUnit > 0);
+  const toBuy = summaries.filter(
+    (s) => s.orderedKg > 0 || s.orderedUnits > 0 || s.plannedExtraQty > 0
+  );
   const lines: string[] = [];
-  lines.push(`*🛒 Lista de Compras CEASA — ${fair.name} (${formatDateBR(fair.date)})*`);
+  lines.push(
+    `*🛒 Quantidade de Produtos para Comprar — ${fair.name} (${formatDateBR(fair.date)})*`
+  );
   lines.push("");
 
   for (const s of toBuy) {
-    const status =
-      s.missingToBuyQty <= 0
-        ? `✅ Comprado (${formatQty(s.boughtQtyInSaleUnit, s.fruit.saleUnit)})`
-        : `⏳ Falta comprar *${formatQty(s.missingToBuyQty, s.fruit.saleUnit)}* (Encomendas: ${formatQty(
-            s.orderedPreorderQty,
-            s.fruit.saleUnit
-          )}${
-            s.plannedExtraQty > 0
-              ? ` + Extra: ${formatQty(s.plannedExtraQty, s.fruit.saleUnit)}`
-              : ""
-          })`;
-    lines.push(`• ${s.fruit.emoji} *${s.fruit.name}*: ${status}`);
+    const parts: string[] = [];
+    if (s.orderedKg > 0) parts.push(`${formatQty(s.orderedKg, "kg")}`);
+    if (s.orderedUnits > 0) {
+      const unitLabel = s.fruit.saleUnit === "kg" ? "un" : s.fruit.saleUnit;
+      parts.push(`${formatQty(s.orderedUnits, unitLabel)}`);
+    }
+    if (s.plannedExtraQty > 0) {
+      parts.push(`+ Extra: ${formatQty(s.plannedExtraQty, s.fruit.saleUnit)}`);
+    }
+    const okMark = s.shoppingCheckedOk ? "✅ [OK] " : "⬜ ";
+    lines.push(`${okMark}${s.fruit.emoji} *${s.fruit.name}*: ${parts.join(" + ")}`);
   }
 
   return lines.join("\n");
