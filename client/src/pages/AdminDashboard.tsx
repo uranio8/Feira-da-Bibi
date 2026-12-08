@@ -384,6 +384,7 @@ export function AdminDashboard() {
             activeFair={activeFair}
             financial={financial}
             fruitSummaries={fruitSummaries}
+            avgCostByFruitId={avgCostByFruitId}
             onRefresh={fetchState}
             onNavigateTab={handleNavigate}
             notify={notify}

@@ -15,6 +15,7 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  FileText,
   X,
 } from "lucide-react";
 import {
@@ -43,6 +44,7 @@ interface OverviewTabProps {
   activeFair: FairCycle;
   financial: FairFinancialSummary;
   fruitSummaries: FruitFairSummary[];
+  avgCostByFruitId?: Record<string, number | null>;
   onRefresh: () => Promise<void>;
   onNavigateTab: (tab: string, subAction?: string) => void;
   notify: (msg: string, type?: "success" | "error") => void;
@@ -53,12 +55,14 @@ export function OverviewTab({
   activeFair,
   financial,
   fruitSummaries,
+  avgCostByFruitId,
   onRefresh,
   onNavigateTab,
   notify,
 }: OverviewTabProps) {
   const [showNewFairModal, setShowNewFairModal] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
   const nextTue = getNextTuesdayFrom(activeFair.date);
   const [newFairName, setNewFairName] = useState(nextTue.label);
   const [newFairDate, setNewFairDate] = useState(nextTue.dateStr);
@@ -149,6 +153,25 @@ export function OverviewTab({
       notify("Link do Cardápio Online copiado!");
       setTimeout(() => setCopiedLink(false), 2500);
     });
+  };
+
+  const handleDownloadStatementPdf = async () => {
+    setGeneratingPdf(true);
+    try {
+      const { generateFairStatementPdf } = await import("@/lib/pdfStatement");
+      generateFairStatementPdf({
+        state,
+        activeFair,
+        financial,
+        fruitSummaries,
+        avgCostByFruitId,
+      });
+      notify("Extrato em PDF baixado com sucesso!");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao gerar o PDF do extrato.", "error");
+    } finally {
+      setGeneratingPdf(false);
+    }
   };
 
   const exportCsvOrders = () => {
@@ -246,13 +269,22 @@ export function OverviewTab({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <button
             onClick={() => onNavigateTab("spread")}
-            className="col-span-2 sm:col-span-1 h-9 px-3 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
+            className="h-9 px-3 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
           >
             <ArrowRight size={14} />
             <span>Extrair p/ Planilha (Spread)</span>
+          </button>
+          <button
+            onClick={handleDownloadStatementPdf}
+            disabled={generatingPdf}
+            className="h-9 px-3 rounded-xl bg-brand-redSoft border border-brand-red/30 text-brand-red hover:bg-brand-red hover:text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition disabled:opacity-60"
+            title="Baixar extrato completo desta terça em PDF"
+          >
+            <FileText size={14} />
+            <span>{generatingPdf ? "Gerando..." : "Extrato PDF"}</span>
           </button>
           <button
             onClick={copyExecutiveSummary}
