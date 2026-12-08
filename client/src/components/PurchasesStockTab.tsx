@@ -8,6 +8,7 @@ import {
   Copy,
   Check,
   Trash2,
+  Edit3,
   Plus,
   Scale,
   Package,
@@ -28,6 +29,7 @@ import {
   EXPENSE_CATEGORY_LABELS,
   ExtraExpense,
   FairCycle,
+  PurchaseBatch,
   roundCurrency,
   SALE_UNIT_LABELS,
   SALE_UNIT_SHORT,
@@ -79,6 +81,18 @@ export function PurchasesStockTab({
   const [qfName, setQfName] = useState("");
   const [qfEmoji, setQfEmoji] = useState("🍎");
   const [qfUnit, setQfUnit] = useState<SaleUnit>("kg");
+
+  // Edit existing batch modal
+  const [editingBatch, setEditingBatch] = useState<PurchaseBatch | null>(null);
+  const [siblingBatches, setSiblingBatches] = useState<PurchaseBatch[]>([]);
+  const [editFruitId, setEditFruitId] = useState("");
+  const [editMode, setEditMode] = useState<"unit" | "kg">("kg");
+  const [editQtyStr, setEditQtyStr] = useState("");
+  const [editWeightStr, setEditWeightStr] = useState("");
+  const [editPriceStr, setEditPriceStr] = useState("");
+  const [editSupplier, setEditSupplier] = useState("");
+  const [editSalePriceStr, setEditSalePriceStr] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Copy states
   const [copiedShopList, setCopiedShopList] = useState(false);
@@ -226,6 +240,100 @@ export function PurchasesStockTab({
       notify(err.message, "error");
     } finally {
       setSavingBatch(false);
+    }
+  };
+
+  const openEditBatchModal = (batch: PurchaseBatch, siblings?: PurchaseBatch[]) => {
+    const fruit = state.fruits.find((f) => f.id === batch.fruitId);
+    setEditingBatch(batch);
+    setSiblingBatches(siblings || [batch]);
+    setEditFruitId(batch.fruitId);
+    setEditMode(batch.mode);
+    setEditQtyStr(
+      batch.quantityUnits !== null ? String(batch.quantityUnits).replace(".", ",") : "1"
+    );
+    setEditWeightStr(
+      batch.weightKg !== null ? String(batch.weightKg).replace(".", ",") : ""
+    );
+    setEditPriceStr(String(batch.totalPrice).replace(".", ","));
+    setEditSupplier(batch.supplier || "");
+    setEditSalePriceStr(
+      fruit?.salePrice !== null && fruit?.salePrice !== undefined
+        ? String(fruit.salePrice).replace(".", ",")
+        : ""
+    );
+  };
+
+  const openEditForFruitSummary = (fruitId: string) => {
+    const matching = fairBatches.filter((b) => b.fruitId === fruitId);
+    if (matching.length === 0) return;
+    openEditBatchModal(matching[0], matching);
+  };
+
+  const editFruitObj = state.fruits.find((f) => f.id === editFruitId);
+
+  const editLiveCalc = useMemo(() => {
+    if (!editingBatch) return null;
+    const price = parseDecimalInput(editPriceStr);
+    const weight = parseDecimalInput(editWeightStr);
+    const units = parseDecimalInput(editQtyStr);
+    if (!price || price <= 0) return null;
+    if (editMode === "kg" && (!weight || weight <= 0)) return null;
+    if (editMode === "unit" && (!units || units <= 0)) return null;
+
+    const costPerKg = weight && weight > 0 ? roundCurrency(price / weight) : null;
+    const costPerUnit = units && units > 0 ? roundCurrency(price / units) : null;
+    const marginPct =
+      editFruitObj?.targetMarginPercent ?? state.settings.defaultMarginPercent;
+    const baseCost = editFruitObj?.saleUnit === "kg" ? costPerKg : costPerUnit;
+    const suggestedPrice =
+      baseCost !== null && baseCost !== undefined
+        ? roundCurrency(baseCost * (1 + marginPct / 100))
+        : null;
+
+    return { costPerKg, costPerUnit, marginPct, suggestedPrice };
+  }, [
+    editingBatch,
+    editPriceStr,
+    editWeightStr,
+    editQtyStr,
+    editMode,
+    editFruitObj,
+    state.settings.defaultMarginPercent,
+  ]);
+
+  const handleSaveBatchEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBatch || !editLiveCalc) return;
+    const totalPrice = parseDecimalInput(editPriceStr);
+    const weightKg = parseDecimalInput(editWeightStr);
+    const quantityUnits = editMode === "unit" ? parseDecimalInput(editQtyStr) : null;
+    const salePriceParsed = parseDecimalInput(editSalePriceStr);
+
+    if (!totalPrice || totalPrice <= 0) return;
+
+    setSavingEdit(true);
+    try {
+      await apiRequest(`/api/admin/batches/${editingBatch.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          fruitId: editFruitId,
+          mode: editMode,
+          totalPrice,
+          weightKg,
+          quantityUnits,
+          supplier: editSupplier,
+          updateSalePrice:
+            salePriceParsed && salePriceParsed > 0 ? salePriceParsed : undefined,
+        }),
+      });
+      setEditingBatch(null);
+      await onRefresh();
+      notify("Compra ajustada e recalculada com sucesso!");
+    } catch (err: any) {
+      notify(err.message, "error");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -757,6 +865,14 @@ export function PurchasesStockTab({
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 shrink-0">
                             {s.batchCount}x
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => openEditForFruitSummary(s.fruit.id)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-brand-leaf hover:bg-emerald-100/70 transition shrink-0"
+                            title="Ajustar compra lançada"
+                          >
+                            <Edit3 size={14} />
+                          </button>
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5">
                           Gastei: <strong>{formatCurrency(s.totalBatchSpend)}</strong> (
@@ -838,12 +954,24 @@ export function PurchasesStockTab({
                             </span>
                           )}
                         </div>
-                        <button
-                          onClick={() => handleDeleteBatch(b.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 size={15} />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditBatchModal(b)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-brand-leaf hover:bg-emerald-50"
+                            title="Ajustar este lote"
+                          >
+                            <Edit3 size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBatch(b.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                            title="Excluir lote"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
                       <div className="grid grid-cols-3 gap-2 text-xs pt-2 border-t border-slate-100">
                         <div>
@@ -909,12 +1037,24 @@ export function PurchasesStockTab({
                             </span>
                           )}
                         </div>
-                        <button
-                          onClick={() => handleDeleteBatch(b.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 size={15} />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditBatchModal(b)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-brand-leaf hover:bg-emerald-50"
+                            title="Ajustar este lote"
+                          >
+                            <Edit3 size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBatch(b.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                            title="Excluir lote"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
                       <div className="grid grid-cols-3 gap-2 text-xs pt-2 border-t border-slate-100">
                         <div>
@@ -1360,6 +1500,266 @@ export function PurchasesStockTab({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Create Fruit Modal */}
+      {editingBatch && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
+                <Edit3 size={18} className="text-brand-leaf" />
+                Ajustar Compra Lançada
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingBatch(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            {siblingBatches.length > 1 && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-bold text-slate-500">
+                  Esta fruta tem {siblingBatches.length} lançamentos — escolha qual ajustar:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {siblingBatches.map((sb, idx) => (
+                    <button
+                      key={sb.id}
+                      type="button"
+                      onClick={() => openEditBatchModal(sb, siblingBatches)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                        sb.id === editingBatch.id
+                          ? "bg-brand-leaf text-white border-brand-leaf"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      Lote {idx + 1} · {formatCurrency(sb.totalPrice)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveBatchEdit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Fruta
+                </label>
+                <select
+                  value={editFruitId}
+                  onChange={(e) => {
+                    const f = state.fruits.find((x) => x.id === e.target.value);
+                    setEditFruitId(e.target.value);
+                    if (f) {
+                      setEditMode(f.saleUnit === "kg" ? "kg" : "unit");
+                      setEditSalePriceStr(
+                        f.salePrice !== null ? String(f.salePrice).replace(".", ",") : ""
+                      );
+                    }
+                  }}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-slate-50 text-sm font-bold text-slate-900"
+                >
+                  {activeFruits.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.emoji} {f.name} (venda por {SALE_UNIT_SHORT[f.saleUnit]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setEditMode("kg")}
+                  className={`py-2 rounded-lg text-xs font-extrabold transition ${
+                    editMode === "kg"
+                      ? "bg-white text-brand-red shadow-2xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  ⚖️ Por Quilo (kg)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditMode("unit")}
+                  className={`py-2 rounded-lg text-xs font-extrabold transition ${
+                    editMode === "unit"
+                      ? "bg-white text-brand-red shadow-2xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  📦 Por Unidade / Bandeja
+                </button>
+              </div>
+
+              {editMode === "kg" ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Quanto Pagou (R$) *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editPriceStr}
+                      onChange={(e) => setEditPriceStr(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Peso Comprado (kg) *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editWeightStr}
+                      onChange={(e) => setEditWeightStr(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Qtd ({editFruitObj ? SALE_UNIT_SHORT[editFruitObj.saleUnit] : "un"}) *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editQtyStr}
+                      onChange={(e) => setEditQtyStr(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Pagou (R$) *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editPriceStr}
+                      onChange={(e) => setEditPriceStr(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Peso (kg) opc.
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editWeightStr}
+                      onChange={(e) => setEditWeightStr(e.target.value)}
+                      placeholder="Opcional"
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Preço de Venda (R$/{editFruitObj ? SALE_UNIT_SHORT[editFruitObj.saleUnit] : "kg"})
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editSalePriceStr}
+                    onChange={(e) => setEditSalePriceStr(e.target.value)}
+                    placeholder="Ex: 5,50"
+                    className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Fornecedor / Boxe
+                  </label>
+                  <input
+                    type="text"
+                    value={editSupplier}
+                    onChange={(e) => setEditSupplier(e.target.value)}
+                    placeholder="Opcional"
+                    className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+              </div>
+
+              {editLiveCalc && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="text-emerald-900 font-bold block">
+                      Novo Custo Calculado:
+                    </span>
+                    <span className="font-mono text-base font-extrabold text-brand-leaf">
+                      {editLiveCalc.costPerKg !== null
+                        ? `${formatCurrency(editLiveCalc.costPerKg)}/kg`
+                        : `${formatCurrency(editLiveCalc.costPerUnit)}/un`}
+                    </span>
+                  </div>
+                  {editLiveCalc.suggestedPrice !== null && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditSalePriceStr(
+                          String(editLiveCalc.suggestedPrice).replace(".", ",")
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-300 text-brand-red font-bold text-xs hover:bg-emerald-100/50"
+                    >
+                      Usar sugerido ({formatCurrency(editLiveCalc.suggestedPrice)})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        `Excluir este lançamento de ${editingBatch.fruitName}?`
+                      )
+                    ) {
+                      return;
+                    }
+                    await handleDeleteBatch(editingBatch.id);
+                    setEditingBatch(null);
+                  }}
+                  className="h-11 px-3 rounded-xl text-red-600 hover:bg-red-50 text-xs font-bold flex items-center gap-1"
+                >
+                  <Trash2 size={14} /> Excluir
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingBatch(null)}
+                    className="h-11 px-4 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!editLiveCalc || savingEdit}
+                    className="h-11 px-5 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold shadow-sm disabled:opacity-50"
+                  >
+                    {savingEdit ? "Salvando..." : "Salvar Ajuste"}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

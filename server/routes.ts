@@ -666,6 +666,108 @@ export function registerRoutes(app: Express) {
     res.status(201).json(created);
   });
 
+  app.patch("/api/admin/batches/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+
+    let updated: PurchaseBatch | undefined;
+    try {
+      await storage.update((draft) => {
+        const batch = draft.batches.find((b) => b.id === id);
+        if (!batch) return;
+
+        const targetFruitId =
+          typeof body.fruitId === "string" && body.fruitId ? body.fruitId : batch.fruitId;
+        const fruit = draft.fruits.find((f) => f.id === targetFruitId);
+        if (!fruit) throw new Error("Fruta não encontrada.");
+
+        const mode: "unit" | "kg" =
+          body.mode === "unit" || body.mode === "kg" ? body.mode : batch.mode;
+
+        const totalPrice =
+          typeof body.totalPrice === "number" && body.totalPrice > 0
+            ? roundCurrency(body.totalPrice)
+            : batch.totalPrice;
+
+        const weightKg =
+          body.weightKg === null
+            ? null
+            : typeof body.weightKg === "number" && body.weightKg > 0
+            ? body.weightKg
+            : body.weightKg === undefined
+            ? batch.weightKg
+            : null;
+
+        const quantityUnits =
+          mode === "kg"
+            ? null
+            : body.quantityUnits === null
+            ? null
+            : typeof body.quantityUnits === "number" && body.quantityUnits > 0
+            ? body.quantityUnits
+            : body.quantityUnits === undefined
+            ? batch.quantityUnits
+            : null;
+
+        if (mode === "kg" && (!weightKg || weightKg <= 0)) {
+          throw new Error("Informe o peso comprado em quilos.");
+        }
+        if (mode === "unit" && (!quantityUnits || quantityUnits <= 0)) {
+          throw new Error("Informe a quantidade comprada.");
+        }
+
+        batch.fruitId = fruit.id;
+        batch.fruitName = fruit.name;
+        batch.saleUnit = fruit.saleUnit;
+        batch.mode = mode;
+        batch.totalPrice = totalPrice;
+        batch.weightKg = weightKg;
+        batch.quantityUnits = quantityUnits;
+        batch.costPerKg =
+          weightKg && weightKg > 0 ? roundCurrency(totalPrice / weightKg) : null;
+        batch.costPerUnit =
+          quantityUnits && quantityUnits > 0
+            ? roundCurrency(totalPrice / quantityUnits)
+            : null;
+
+        if (typeof body.supplier === "string") {
+          batch.supplier = body.supplier.trim();
+        }
+
+        if (body.updateSalePrice !== undefined && body.updateSalePrice !== null) {
+          const newPrice = roundCurrency(Number(body.updateSalePrice));
+          if (newPrice > 0) {
+            fruit.salePrice = newPrice;
+            for (const order of draft.orders) {
+              if (
+                order.fairId === batch.fairId &&
+                order.status !== "cancelled" &&
+                order.paymentStatus === "unpaid"
+              ) {
+                for (const item of order.items) {
+                  if (item.fruitId === fruit.id) {
+                    item.unitPrice = newPrice;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        updated = batch;
+      });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "Erro ao atualizar lote." });
+      return;
+    }
+
+    if (!updated) {
+      res.status(404).json({ message: "Lote não encontrado." });
+      return;
+    }
+    res.json(updated);
+  });
+
   app.delete("/api/admin/batches/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     await storage.update((draft) => {
