@@ -70,6 +70,7 @@ export function OrdersTab({
   const [discountStr, setDiscountStr] = useState("0");
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<DraftOrderItem[]>([]);
+  const [modalFruitSearch, setModalFruitSearch] = useState("");
   const [saving, setSaving] = useState(false);
 
   const activeFruits = useMemo(
@@ -168,6 +169,23 @@ export function OrdersTab({
     setAddress(c.address);
     setNeighborhood(c.neighborhood);
     setDeliveryFeeStr(String(c.defaultDeliveryFee).replace(".", ","));
+  };
+
+  const quickAddSpecificFruit = (fruitId: string) => {
+    const f = activeFruits.find((x) => x.id === fruitId);
+    if (!f) return;
+    setItems((prev) => [
+      ...prev,
+      {
+        fruitId: f.id,
+        orderUnit: f.saleUnit === "kg" ? "un" : f.saleUnit,
+        orderedQtyStr: "1",
+        unitPriceStr:
+          f.salePrice !== null ? String(f.salePrice).replace(".", ",") : "",
+        itemNotes: "",
+      },
+    ]);
+    setModalFruitSearch("");
   };
 
   const addDraftItem = () => {
@@ -716,8 +734,55 @@ export function OrdersTab({
                     onClick={addDraftItem}
                     className="px-3 py-1.5 rounded-xl bg-brand-leafSoft text-brand-leaf hover:bg-brand-emerald/20 text-xs font-bold flex items-center gap-1"
                   >
-                    <Plus size={14} /> Adicionar Fruta
+                    <Plus size={14} /> Adicionar Linha
                   </button>
+                </div>
+
+                {/* Fast Search-to-Add Bar */}
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Search
+                      size={14}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={modalFruitSearch}
+                      onChange={(e) => setModalFruitSearch(e.target.value)}
+                      placeholder="Pesquisar fruta para adicionar com 1 toque (ex: Manga, Cortada, Banana)..."
+                      className="w-full h-9 pl-8 pr-7 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                    />
+                    {modalFruitSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setModalFruitSearch("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  {modalFruitSearch.trim() && (
+                    <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                      {activeFruits
+                        .filter((f) =>
+                          normalizeText(f.name).includes(
+                            normalizeText(modalFruitSearch)
+                          )
+                        )
+                        .slice(0, 8)
+                        .map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => quickAddSpecificFruit(f.id)}
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-brand-leaf hover:text-white border border-emerald-300 text-xs font-bold text-slate-800 transition"
+                          >
+                            + {f.emoji} {f.name}
+                          </button>
+                        ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">

@@ -12,6 +12,8 @@ import {
   Order,
   orderInputSchema,
   OrderItem,
+  PrepConversion,
+  prepConversionInputSchema,
   publicOrderInputSchema,
   PublicSettings,
   PurchaseBatch,
@@ -461,6 +463,7 @@ export function registerRoutes(app: Express) {
     await storage.update((draft) => {
       draft.fairs = draft.fairs.filter((f) => f.id !== id);
       draft.batches = draft.batches.filter((b) => b.fairId !== id);
+      draft.prepConversions = (draft.prepConversions || []).filter((p) => p.fairId !== id);
       draft.orders = draft.orders.filter((o) => o.fairId !== id);
       draft.wastes = draft.wastes.filter((w) => w.fairId !== id);
       draft.expenses = draft.expenses.filter((e) => e.fairId !== id);
@@ -509,6 +512,9 @@ export function registerRoutes(app: Express) {
       res.status(400).json({ message: parsed.error.issues[0]?.message || "Dados inválidos." });
       return;
     }
+    const pullNow = Boolean(req.body?.pullNow);
+    const pullFairId = String(req.body?.fairId || "");
+
     let createdId = "";
     await storage.update((draft) => {
       const item = {
@@ -517,6 +523,33 @@ export function registerRoutes(app: Express) {
       };
       createdId = item.id;
       draft.fruits.push(item);
+
+      if (
+        pullNow &&
+        item.sourceFruitId &&
+        item.sourceQtyPerYield &&
+        item.yieldQty
+      ) {
+        const srcFruit = draft.fruits.find((f) => f.id === item.sourceFruitId);
+        const targetFair = pullFairId || draft.activeFairId;
+        if (srcFruit && targetFair) {
+          if (!draft.prepConversions) draft.prepConversions = [];
+          draft.prepConversions.unshift({
+            id: crypto.randomUUID(),
+            fairId: targetFair,
+            sourceFruitId: srcFruit.id,
+            sourceFruitName: srcFruit.name,
+            sourceUnit: srcFruit.saleUnit,
+            sourceQtyUsed: item.sourceQtyPerYield,
+            targetFruitId: item.id,
+            targetFruitName: item.name,
+            yieldQty: item.yieldQty,
+            portionDesc: item.portionDesc || "",
+            notes: "",
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
     });
     res.status(201).json({ id: createdId });
   });
@@ -549,6 +582,24 @@ export function registerRoutes(app: Express) {
       }
       if (typeof body.notes === "string") fruit.notes = body.notes;
       if (typeof body.active === "boolean") fruit.active = body.active;
+      if (body.sourceFruitId !== undefined) {
+        fruit.sourceFruitId = body.sourceFruitId || null;
+      }
+      if (body.sourceQtyPerYield !== undefined) {
+        fruit.sourceQtyPerYield =
+          typeof body.sourceQtyPerYield === "number" && body.sourceQtyPerYield > 0
+            ? body.sourceQtyPerYield
+            : null;
+      }
+      if (body.yieldQty !== undefined) {
+        fruit.yieldQty =
+          typeof body.yieldQty === "number" && body.yieldQty > 0
+            ? body.yieldQty
+            : null;
+      }
+      if (typeof body.portionDesc === "string") {
+        fruit.portionDesc = body.portionDesc.trim();
+      }
 
       // Propagate newly defined price to all unpaid orders of the active fair
       if (body.syncOpenOrdersPrice && fruit.salePrice !== null) {
@@ -581,7 +632,10 @@ export function registerRoutes(app: Express) {
     await storage.update((draft) => {
       const used =
         draft.orders.some((o) => o.items.some((i) => i.fruitId === id)) ||
-        draft.batches.some((b) => b.fruitId === id);
+        draft.batches.some((b) => b.fruitId === id) ||
+        (draft.prepConversions || []).some(
+          (p) => p.sourceFruitId === id || p.targetFruitId === id
+        );
       if (used) {
         const f = draft.fruits.find((x) => x.id === id);
         if (f) {
@@ -591,6 +645,116 @@ export function registerRoutes(app: Express) {
       } else {
         draft.fruits = draft.fruits.filter((f) => f.id !== id);
       }
+    });
+    res.json({ ok: true });
+  });
+
+  // --- PREP CONVERSIONS (CORTAR FRUTA JÁ COMPRADA -> PACOTES CORTADOS) ---
+  app.post("/api/admin/preps", requireAdmin, async (req, res) => {
+    const parsed = prepConversionInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        message: parsed.error.issues[0]?.message || "Dados inválidos para o corte.",
+      });
+      return;
+    }
+    const data = parsed.data;
+    if (data.sourceFruitId === data.targetFruitId) {
+      res.status(400).json({
+        message: "A fruta inteira de origem deve ser diferente do produto cortado.",
+      });
+      return;
+    }
+
+    let created!: PrepConversion;
+    try {
+      await storage.update((draft) => {
+        const src = draft.fruits.find((f) => f.id === data.sourceFruitId);
+        const tgt = draft.fruits.find((f) => f.id === data.targetFruitId);
+        if (!src || !tgt) throw new Error("Fruta não encontrada.");
+
+        if (!draft.prepConversions) draft.prepConversions = [];
+        created = {
+          id: crypto.randomUUID(),
+          fairId: data.fairId,
+          sourceFruitId: src.id,
+          sourceFruitName: src.name,
+          sourceUnit: src.saleUnit,
+          sourceQtyUsed: data.sourceQtyUsed,
+          targetFruitId: tgt.id,
+          targetFruitName: tgt.name,
+          yieldQty: data.yieldQty,
+          portionDesc: data.portionDesc.trim(),
+          notes: data.notes.trim(),
+          createdAt: new Date().toISOString(),
+        };
+        draft.prepConversions.unshift(created);
+
+        // Keep recipe defaults synced on target fruit for future weeks
+        tgt.sourceFruitId = src.id;
+        tgt.sourceQtyPerYield = data.sourceQtyUsed;
+        tgt.yieldQty = data.yieldQty;
+        if (data.portionDesc.trim()) tgt.portionDesc = data.portionDesc.trim();
+
+        if (data.updateTargetSalePrice && data.updateTargetSalePrice > 0) {
+          const newPrice = roundCurrency(data.updateTargetSalePrice);
+          tgt.salePrice = newPrice;
+          for (const order of draft.orders) {
+            if (
+              order.fairId === data.fairId &&
+              order.status !== "cancelled" &&
+              order.paymentStatus === "unpaid"
+            ) {
+              for (const item of order.items) {
+                if (item.fruitId === tgt.id) {
+                  item.unitPrice = newPrice;
+                }
+              }
+            }
+          }
+        }
+      });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "Erro ao registrar corte." });
+      return;
+    }
+    res.status(201).json(created);
+  });
+
+  app.patch("/api/admin/preps/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+    let updated: PrepConversion | undefined;
+
+    await storage.update((draft) => {
+      const prep = (draft.prepConversions || []).find((p) => p.id === id);
+      if (!prep) return;
+      if (typeof body.sourceQtyUsed === "number" && body.sourceQtyUsed > 0) {
+        prep.sourceQtyUsed = body.sourceQtyUsed;
+      }
+      if (typeof body.yieldQty === "number" && body.yieldQty > 0) {
+        prep.yieldQty = body.yieldQty;
+      }
+      if (typeof body.portionDesc === "string") {
+        prep.portionDesc = body.portionDesc.trim();
+      }
+      if (typeof body.notes === "string") {
+        prep.notes = body.notes.trim();
+      }
+      updated = prep;
+    });
+
+    if (!updated) {
+      res.status(404).json({ message: "Registro de corte não encontrado." });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete("/api/admin/preps/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      draft.prepConversions = (draft.prepConversions || []).filter((p) => p.id !== id);
     });
     res.json({ ok: true });
   });

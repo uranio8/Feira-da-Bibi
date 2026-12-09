@@ -1,15 +1,32 @@
 import { z } from "zod";
 
-export const SALE_UNITS = ["kg", "un", "bandeja", "maco", "duzia", "fatia"] as const;
+export const SALE_UNITS = [
+  "kg",
+  "un",
+  "bandeja",
+  "cortada",
+  "maco",
+  "duzia",
+  "fatia",
+] as const;
 export type SaleUnit = (typeof SALE_UNITS)[number];
 
-export const ORDER_UNITS = ["kg", "un", "bandeja", "maco", "duzia", "fatia"] as const;
+export const ORDER_UNITS = [
+  "kg",
+  "un",
+  "bandeja",
+  "cortada",
+  "maco",
+  "duzia",
+  "fatia",
+] as const;
 export type OrderReqUnit = (typeof ORDER_UNITS)[number];
 
 export const SALE_UNIT_LABELS: Record<SaleUnit, string> = {
   kg: "Quilo (kg)",
   un: "Unidade (un)",
   bandeja: "Bandeja",
+  cortada: "Cortada (Pacote / Pote)",
   maco: "Maço / Penca",
   duzia: "Dúzia",
   fatia: "Pacote / Porção",
@@ -19,6 +36,7 @@ export const SALE_UNIT_SHORT: Record<SaleUnit, string> = {
   kg: "kg",
   un: "un",
   bandeja: "band.",
+  cortada: "cortada",
   maco: "maço",
   duzia: "dz",
   fatia: "pct",
@@ -53,6 +71,26 @@ export interface FruitItem {
   availableInCatalog: boolean;
   notes: string;
   active: boolean;
+  // Recipe fields for "cortada" (cut/prepped fruit derived from a whole base fruit)
+  sourceFruitId?: string | null;
+  sourceQtyPerYield?: number | null; // e.g., 2 (kg of whole Manga Tommy)
+  yieldQty?: number | null; // e.g., 3 (packs of 500g cut Manga Tommy)
+  portionDesc?: string; // e.g., "500g"
+}
+
+export interface PrepConversion {
+  id: string;
+  fairId: string;
+  sourceFruitId: string;
+  sourceFruitName: string;
+  sourceUnit: SaleUnit;
+  sourceQtyUsed: number; // e.g., 2.0 kg pulled from whole Manga Tommy
+  targetFruitId: string;
+  targetFruitName: string;
+  yieldQty: number; // e.g., 3 packs produced
+  portionDesc: string; // e.g., "500g"
+  notes: string;
+  createdAt: string;
 }
 
 export interface Customer {
@@ -158,6 +196,7 @@ export interface DatabaseState {
   customers: Customer[];
   fairs: FairCycle[];
   batches: PurchaseBatch[];
+  prepConversions?: PrepConversion[];
   orders: Order[];
   wastes: WasteRecord[];
   expenses: ExtraExpense[];
@@ -197,6 +236,21 @@ export const fruitInputSchema = z.object({
   availableInCatalog: z.boolean().default(true),
   notes: z.string().default(""),
   active: z.boolean().default(true),
+  sourceFruitId: z.string().nullable().optional().default(null),
+  sourceQtyPerYield: z.number().positive().nullable().optional().default(null),
+  yieldQty: z.number().positive().nullable().optional().default(null),
+  portionDesc: z.string().optional().default(""),
+});
+
+export const prepConversionInputSchema = z.object({
+  fairId: z.string().min(1),
+  sourceFruitId: z.string().min(1, "Selecione a fruta inteira comprada"),
+  sourceQtyUsed: z.number().positive("Informe quanto da fruta inteira foi usado"),
+  targetFruitId: z.string().min(1, "Selecione o produto cortado"),
+  yieldQty: z.number().positive("Informe quantos pacotes/porções renderam"),
+  portionDesc: z.string().optional().default(""),
+  notes: z.string().optional().default(""),
+  updateTargetSalePrice: z.number().positive().nullable().optional(),
 });
 
 export const batchInputSchema = z.object({

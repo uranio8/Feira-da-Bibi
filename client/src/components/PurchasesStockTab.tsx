@@ -13,6 +13,8 @@ import {
   Scale,
   Package,
   Sparkles,
+  Search,
+  Scissors,
   X,
 } from "lucide-react";
 import {
@@ -29,6 +31,7 @@ import {
   EXPENSE_CATEGORY_LABELS,
   ExtraExpense,
   FairCycle,
+  normalizeText,
   PurchaseBatch,
   roundCurrency,
   SALE_UNIT_LABELS,
@@ -66,15 +69,38 @@ export function PurchasesStockTab({
   const [selectedFruitId, setSelectedFruitId] = useState<string>(
     activeFruits[0]?.id || ""
   );
-  const [batchMode, setBatchMode] = useState<"unit" | "kg">(
+  const [batchMode, setBatchMode] = useState<"unit" | "kg" | "cut">(
     activeFruits[0]?.saleUnit === "kg" ? "kg" : "unit"
   );
+  const [fruitPickerSearch, setFruitPickerSearch] = useState("");
+  const [shoppingSearch, setShoppingSearch] = useState("");
   const [qtyUnitsStr, setQtyUnitsStr] = useState("1");
   const [weightKgStr, setWeightKgStr] = useState("");
   const [totalPriceStr, setTotalPriceStr] = useState("");
   const [supplier, setSupplier] = useState("");
   const [applySuggestedOnSave, setApplySuggestedOnSave] = useState(true);
   const [savingBatch, setSavingBatch] = useState(false);
+
+  // "Cortar Fruta Já Comprada" inline state
+  const wholeFruits = useMemo(
+    () => activeFruits.filter((f) => f.saleUnit !== "cortada"),
+    [activeFruits]
+  );
+  const cutFruits = useMemo(
+    () => activeFruits.filter((f) => f.saleUnit === "cortada"),
+    [activeFruits]
+  );
+  const [cutSrcId, setCutSrcId] = useState<string>(wholeFruits[0]?.id || "");
+  const [cutSrcQtyStr, setCutSrcQtyStr] = useState("2");
+  const [cutTargetMode, setCutTargetMode] = useState<"existing" | "new">(
+    cutFruits.length > 0 ? "existing" : "new"
+  );
+  const [cutTargetId, setCutTargetId] = useState<string>(cutFruits[0]?.id || "");
+  const [cutNewName, setCutNewName] = useState("");
+  const [cutYieldStr, setCutYieldStr] = useState("3");
+  const [cutPortionStr, setCutPortionStr] = useState("500g");
+  const [cutSalePriceStr, setCutSalePriceStr] = useState("");
+  const [savingCut, setSavingCut] = useState(false);
 
   // Quick new fruit inline modal
   const [quickFruitOpen, setQuickFruitOpen] = useState(false);
@@ -119,7 +145,7 @@ export function PurchasesStockTab({
     const weight = parseDecimalInput(weightKgStr);
     const units = parseDecimalInput(qtyUnitsStr);
 
-    if (!price || price <= 0) return null;
+    if (!price || price <= 0 || batchMode === "cut") return null;
     if (batchMode === "kg" && (!weight || weight <= 0)) return null;
     if (batchMode === "unit" && (!units || units <= 0)) return null;
 
@@ -159,6 +185,108 @@ export function PurchasesStockTab({
     () => state.batches.filter((b) => b.fairId === activeFair.id),
     [state.batches, activeFair.id]
   );
+  const fairPreps = useMemo(
+    () => (state.prepConversions || []).filter((p) => p.fairId === activeFair.id),
+    [state.prepConversions, activeFair.id]
+  );
+  const filteredPickerFruits = useMemo(() => {
+    const q = normalizeText(fruitPickerSearch);
+    if (!q) return activeFruits;
+    return activeFruits.filter((f) => normalizeText(f.name).includes(q));
+  }, [activeFruits, fruitPickerSearch]);
+
+  const cutSrcSummary = useMemo(
+    () => fruitSummaries.find((s) => s.fruit.id === cutSrcId),
+    [fruitSummaries, cutSrcId]
+  );
+
+  const liveCutCalc = useMemo(() => {
+    if (batchMode !== "cut" || !cutSrcSummary) return null;
+    const srcQty = parseDecimalInput(cutSrcQtyStr);
+    const yldQty = parseDecimalInput(cutYieldStr);
+    if (!srcQty || srcQty <= 0 || !yldQty || yldQty <= 0) return null;
+    const srcUnitCost = cutSrcSummary.avgCostInSaleUnit;
+    const totalPulledCost =
+      srcUnitCost !== null ? roundCurrency(srcQty * srcUnitCost) : null;
+    const costPerPack =
+      totalPulledCost !== null ? roundCurrency(totalPulledCost / yldQty) : null;
+    const suggested =
+      costPerPack !== null
+        ? roundCurrency(
+            costPerPack * (1 + state.settings.defaultMarginPercent / 100)
+          )
+        : null;
+    return { srcQty, yldQty, totalPulledCost, costPerPack, suggested };
+  }, [
+    batchMode,
+    cutSrcSummary,
+    cutSrcQtyStr,
+    cutYieldStr,
+    state.settings.defaultMarginPercent,
+  ]);
+
+  const handleSaveCutInPurchases = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const srcQty = parseDecimalInput(cutSrcQtyStr);
+    const yldQty = parseDecimalInput(cutYieldStr);
+    const salePrice = parseDecimalInput(cutSalePriceStr);
+    if (!cutSrcId || !srcQty || srcQty <= 0 || !yldQty || yldQty <= 0) {
+      notify("Preencha a quantidade usada e quantos pacotes renderam.", "error");
+      return;
+    }
+
+    setSavingCut(true);
+    try {
+      if (cutTargetMode === "new" || cutFruits.length === 0) {
+        const srcFruit = state.fruits.find((f) => f.id === cutSrcId);
+        const finalName =
+          cutNewName.trim() || `${srcFruit?.name || "Fruta"} Cortada`;
+        await apiRequest("/api/admin/fruits", {
+          method: "POST",
+          body: JSON.stringify({
+            name: finalName,
+            emoji: srcFruit?.emoji || "🔪",
+            saleUnit: "cortada",
+            stepQty: 1,
+            pricingMode: salePrice && salePrice > 0 ? "fixed" : "after_purchase",
+            salePrice: salePrice && salePrice > 0 ? salePrice : null,
+            availableInCatalog: true,
+            notes: cutPortionStr.trim()
+              ? `Porção cortada (${cutPortionStr.trim()})`
+              : "Fruta cortada pronta",
+            active: true,
+            sourceFruitId: cutSrcId,
+            sourceQtyPerYield: srcQty,
+            yieldQty: yldQty,
+            portionDesc: cutPortionStr.trim(),
+            pullNow: true,
+            fairId: activeFair.id,
+          }),
+        });
+      } else {
+        await apiRequest("/api/admin/preps", {
+          method: "POST",
+          body: JSON.stringify({
+            fairId: activeFair.id,
+            sourceFruitId: cutSrcId,
+            sourceQtyUsed: srcQty,
+            targetFruitId: cutTargetId,
+            yieldQty: yldQty,
+            portionDesc: cutPortionStr.trim(),
+            updateTargetSalePrice:
+              salePrice && salePrice > 0 ? salePrice : null,
+          }),
+        });
+      }
+      setCutNewName("");
+      await onRefresh();
+      notify("Fruta cortada registrada puxando do estoque já comprado!");
+    } catch (err: any) {
+      notify(err.message, "error");
+    } finally {
+      setSavingCut(false);
+    }
+  };
   const unitBatches = fairBatches.filter((b) => b.mode === "unit");
   const kgBatches = fairBatches.filter((b) => b.mode === "kg");
   const fairWastes = state.wastes.filter((w) => w.fairId === activeFair.id);
@@ -277,7 +405,7 @@ export function PurchasesStockTab({
     const price = parseDecimalInput(editPriceStr);
     const weight = parseDecimalInput(editWeightStr);
     const units = parseDecimalInput(editQtyStr);
-    if (!price || price <= 0) return null;
+    if (!price || price <= 0 || batchMode === "cut") return null;
     if (editMode === "kg" && (!weight || weight <= 0)) return null;
     if (editMode === "unit" && (!units || units <= 0)) return null;
 
@@ -558,7 +686,7 @@ export function PurchasesStockTab({
         <div className="space-y-6">
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
             <div className="bg-brand-redSoft/60 p-3.5 sm:px-5 sm:py-4 border-b border-brand-red/10 space-y-2">
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-white rounded-2xl border border-brand-red/15">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 bg-white rounded-2xl border border-brand-red/15">
                 <button
                   type="button"
                   onClick={() => setBatchMode("kg")}
@@ -583,18 +711,233 @@ export function PurchasesStockTab({
                   <Package size={15} className="shrink-0" />
                   <span>Por Unidade / Bandeja</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchMode("cut");
+                    const withStock =
+                      wholeFruits.find((wf) => {
+                        const sum = fruitSummaries.find((s) => s.fruit.id === wf.id);
+                        return (sum?.boughtQtyInSaleUnit || 0) > 0;
+                      }) || wholeFruits[0];
+                    if (withStock) {
+                      setCutSrcId(withStock.id);
+                      setCutNewName(`${withStock.name} Cortada`);
+                    }
+                  }}
+                  className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition ${
+                    batchMode === "cut"
+                      ? "bg-amber-600 text-white shadow-xs"
+                      : "text-amber-900 hover:bg-amber-50"
+                  }`}
+                >
+                  <Scissors size={15} className="shrink-0" />
+                  <span>Cortar Fruta Comprada</span>
+                </button>
               </div>
               <p className="text-[11px] sm:text-xs text-slate-600 px-1">
                 {batchMode === "kg"
                   ? "⚖️ Ideal para frutas no quilo (ex: Banana, Maçã, Laranja): informe só quanto pagou e quantos kg vieram."
-                  : "📦 Ideal para bandejas/unidades (ex: Morango, Abacaxi) ou se quiser contar quantas frutas vieram dentro da caixa."}
+                  : batchMode === "unit"
+                  ? "📦 Ideal para bandejas/unidades (ex: Morango, Abacaxi) ou se quiser contar quantas frutas vieram dentro da caixa."
+                  : "🔪 Use quando pegou uma fruta inteira JÁ COMPRADA hoje (ex: 2 kg de Manga Tommy) para cortar em pacotes (ex: 3 pacotes de 500g) — puxa o peso e o custo sem duplicar seu gasto!"}
               </p>
             </div>
 
+            {batchMode === "cut" ? (
+              <form
+                onSubmit={handleSaveCutInPurchases}
+                className="p-4 sm:p-6 space-y-4 bg-amber-50/25"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      1. Qual fruta inteira já comprada você vai cortar? *
+                    </label>
+                    <select
+                      value={cutSrcId}
+                      onChange={(e) => {
+                        setCutSrcId(e.target.value);
+                        const f = state.fruits.find((x) => x.id === e.target.value);
+                        if (f) setCutNewName(`${f.name} Cortada`);
+                      }}
+                      className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900"
+                    >
+                      {wholeFruits.map((wf) => {
+                        const sum = fruitSummaries.find((s) => s.fruit.id === wf.id);
+                        return (
+                          <option key={wf.id} value={wf.id}>
+                            {wf.emoji} {wf.name} — Saldo:{" "}
+                            {formatQty(
+                              sum?.availableReadyStockQty || 0,
+                              wf.saleUnit
+                            )}
+                            {sum?.avgCostInSaleUnit
+                              ? ` (${formatCurrency(sum.avgCostInSaleUnit)}/${
+                                  SALE_UNIT_SHORT[wf.saleUnit]
+                                })`
+                              : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      2. Quanto dessa fruta você usou? (
+                      {cutSrcSummary
+                        ? SALE_UNIT_SHORT[cutSrcSummary.fruit.saleUnit]
+                        : "kg"}
+                      ) *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cutSrcQtyStr}
+                      onChange={(e) => setCutSrcQtyStr(e.target.value)}
+                      placeholder="Ex: 2"
+                      className="w-full h-12 px-3.5 rounded-xl border border-slate-300 bg-white font-mono text-lg font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="sm:col-span-1">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-bold text-slate-700">
+                        3. Produto Cortado *
+                      </label>
+                      {cutFruits.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCutTargetMode((m) =>
+                              m === "existing" ? "new" : "existing"
+                            )
+                          }
+                          className="text-[11px] font-extrabold text-brand-red hover:underline"
+                        >
+                          {cutTargetMode === "existing"
+                            ? "+ Criar nova"
+                            : "Usar existente"}
+                        </button>
+                      )}
+                    </div>
+                    {cutTargetMode === "existing" && cutFruits.length > 0 ? (
+                      <select
+                        value={cutTargetId}
+                        onChange={(e) => setCutTargetId(e.target.value)}
+                        className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                      >
+                        {cutFruits.map((cf) => (
+                          <option key={cf.id} value={cf.id}>
+                            {cf.emoji} {cf.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={cutNewName}
+                        onChange={(e) => setCutNewName(e.target.value)}
+                        placeholder="Ex: Manga Tommy Cortada"
+                        className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      4. Renderam quantos pacotes? *
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cutYieldStr}
+                      onChange={(e) => setCutYieldStr(e.target.value)}
+                      placeholder="Ex: 3"
+                      className="w-full h-12 px-3.5 rounded-xl border border-slate-300 bg-white font-mono text-lg font-bold"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Peso pct
+                      </label>
+                      <input
+                        type="text"
+                        value={cutPortionStr}
+                        onChange={(e) => setCutPortionStr(e.target.value)}
+                        placeholder="500g"
+                        className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Venda/pct (R$)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={cutSalePriceStr}
+                        onChange={(e) => setCutSalePriceStr(e.target.value)}
+                        placeholder="Ex: 6,00"
+                        className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-white font-mono text-sm font-bold"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {liveCutCalc && (
+                  <div className="bg-emerald-50 border-2 border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-extrabold uppercase text-emerald-900">
+                        Custo Real por Pacote Cortado
+                      </p>
+                      <p className="font-mono text-2xl font-extrabold text-brand-leaf">
+                        {liveCutCalc.costPerPack !== null
+                          ? `${formatCurrency(liveCutCalc.costPerPack)} / cortada`
+                          : "Lance primeiro a compra da fruta inteira"}
+                      </p>
+                      {liveCutCalc.totalPulledCost !== null && (
+                        <p className="text-xs text-emerald-800">
+                          Puxando {formatCurrency(liveCutCalc.totalPulledCost)} da fruta inteira (não soma gasto extra no caixa!)
+                        </p>
+                      )}
+                    </div>
+                    {liveCutCalc.suggested !== null && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCutSalePriceStr(
+                            String(liveCutCalc.suggested).replace(".", ",")
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl bg-white border border-emerald-300 text-brand-red font-bold text-xs shrink-0"
+                      >
+                        Usar venda sugerida ({formatCurrency(liveCutCalc.suggested)})
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={savingCut}
+                  className="w-full h-12 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm sm:text-base shadow-md transition disabled:opacity-50"
+                >
+                  {savingCut
+                    ? "Registrando corte..."
+                    : "Puxar do Estoque e Gerar Pacotes Cortados"}
+                </button>
+              </form>
+            ) : (
             <form onSubmit={handleSaveBatch} className="p-4 sm:p-6 space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                <div className="md:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
+                <div className="md:col-span-2 space-y-1.5">
+                  <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-700">
                       Qual fruta você comprou?
                     </label>
@@ -605,6 +948,40 @@ export function PurchasesStockTab({
                     >
                       <Plus size={13} /> Nova fruta rápida
                     </button>
+                  </div>
+                  <div className="relative">
+                    <Search
+                      size={14}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="text"
+                      value={fruitPickerSearch}
+                      onChange={(e) => {
+                        setFruitPickerSearch(e.target.value);
+                        const q = normalizeText(e.target.value);
+                        if (q) {
+                          const first = activeFruits.find((f) =>
+                            normalizeText(f.name).includes(q)
+                          );
+                          if (first) {
+                            setSelectedFruitId(first.id);
+                            setBatchMode(first.saleUnit === "kg" ? "kg" : "unit");
+                          }
+                        }
+                      }}
+                      placeholder="Pesquisar fruta rápido (ex: digite 'man' p/ Manga)..."
+                      className="w-full h-9 pl-8 pr-7 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                    />
+                    {fruitPickerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setFruitPickerSearch("")}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={selectedFruit?.id || ""}
@@ -617,7 +994,7 @@ export function PurchasesStockTab({
                     }}
                     className="w-full h-12 px-3 rounded-xl border border-slate-300 bg-slate-50/70 text-sm sm:text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-emerald"
                   >
-                    {activeFruits.map((f) => (
+                    {filteredPickerFruits.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.emoji} {f.name} (venda por {SALE_UNIT_SHORT[f.saleUnit]})
                       </option>
@@ -840,6 +1217,7 @@ export function PurchasesStockTab({
                 {savingBatch ? "Salvando..." : "Salvar Compra na Feira"}
               </button>
             </form>
+            )}
           </div>
 
           {/* Weighted Average Summary */}
@@ -865,19 +1243,27 @@ export function PurchasesStockTab({
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 shrink-0">
                             {s.batchCount}x
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => openEditForFruitSummary(s.fruit.id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-brand-leaf hover:bg-emerald-100/70 transition shrink-0"
-                            title="Ajustar compra lançada"
-                          >
-                            <Edit3 size={14} />
-                          </button>
+                          {s.prepCount === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openEditForFruitSummary(s.fruit.id)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-brand-leaf hover:bg-emerald-100/70 transition shrink-0"
+                              title="Ajustar compra lançada"
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                          )}
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5">
-                          Gastei: <strong>{formatCurrency(s.totalBatchSpend)}</strong> (
+                          {s.producedFromPrepQty > 0 ? "Custo puxado" : "Gastei"}:{" "}
+                          <strong>{formatCurrency(s.totalBatchSpend)}</strong> (
                           {formatQty(s.boughtQtyInSaleUnit, s.fruit.saleUnit)})
                         </p>
+                        {s.pulledForPrepQty > 0 && (
+                          <p className="text-[11px] text-amber-800 font-semibold">
+                            🔪 Puxou {formatQty(s.pulledForPrepQty, s.fruit.saleUnit)} p/ cortar (Original: {formatQty(s.rawBoughtQtyInSaleUnit, s.fruit.saleUnit)})
+                          </p>
+                        )}
                         <p className="text-xs text-slate-600">
                           Venda:{" "}
                           <strong className="text-slate-900">
@@ -910,6 +1296,60 @@ export function PurchasesStockTab({
                       </div>
                     </div>
                   ))}
+              </div>
+            </div>
+          )}
+
+          {/* Prep Conversions List (Cortes Realizados) */}
+          {fairPreps.length > 0 && (
+            <div className="bg-amber-50/60 rounded-3xl border border-amber-200 p-4 sm:p-5 space-y-2.5">
+              <h3 className="font-display font-bold text-sm sm:text-base text-amber-950 flex items-center gap-2">
+                <Scissors size={17} className="text-brand-red" />
+                Cortes Realizados Hoje (Puxados do Estoque Inteiro)
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {fairPreps.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white rounded-2xl border border-amber-200/90 p-3.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-900 text-sm">
+                        🔪 {p.targetFruitName}{" "}
+                        {p.portionDesc ? `(${p.portionDesc})` : ""}
+                      </p>
+                      <p className="text-slate-600 mt-0.5">
+                        Usou <strong>{formatQty(p.sourceQtyUsed, p.sourceUnit)}</strong> de{" "}
+                        <strong>{p.sourceFruitName}</strong> → gerou{" "}
+                        <strong>{p.yieldQty} pacotes</strong>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (
+                          !window.confirm(
+                            `Desfazer este corte e devolver ${formatQty(
+                              p.sourceQtyUsed,
+                              p.sourceUnit
+                            )} para ${p.sourceFruitName}?`
+                          )
+                        ) {
+                          return;
+                        }
+                        await apiRequest(`/api/admin/preps/${p.id}`, {
+                          method: "DELETE",
+                        });
+                        await onRefresh();
+                        notify("Corte desfeito — estoque devolvido à fruta inteira!");
+                      }}
+                      className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                      title="Desfazer corte"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -1113,6 +1553,29 @@ export function PurchasesStockTab({
             </button>
           </div>
 
+          <div className="relative">
+            <Search
+              size={15}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+            />
+            <input
+              type="text"
+              value={shoppingSearch}
+              onChange={(e) => setShoppingSearch(e.target.value)}
+              placeholder="Pesquisar fruta na lista de compras..."
+              className="w-full h-10 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm"
+            />
+            {shoppingSearch && (
+              <button
+                type="button"
+                onClick={() => setShoppingSearch("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+
           {/* Excel-Style Compact & Mobile-Friendly Table (4 columns fit cleanly on 360px!) */}
           <div className="rounded-2xl border border-slate-200 overflow-hidden">
             <div className="grid grid-cols-12 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider border-b border-slate-200">
@@ -1131,7 +1594,15 @@ export function PurchasesStockTab({
             </div>
 
             <div className="divide-y divide-slate-200/70">
-              {fruitSummaries.map((s) => {
+              {fruitSummaries
+                .filter((s) =>
+                  !shoppingSearch.trim()
+                    ? true
+                    : normalizeText(s.fruit.name).includes(
+                        normalizeText(shoppingSearch)
+                      )
+                )
+                .map((s) => {
                 const hasDemand = s.orderedKg > 0 || s.orderedUnits > 0;
                 return (
                   <div
