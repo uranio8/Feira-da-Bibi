@@ -9,6 +9,8 @@ import {
   Send,
   Search,
   Lock,
+  ChevronLeft,
+  ChevronRight,
   X,
 } from "lucide-react";
 import {
@@ -18,7 +20,7 @@ import {
   formatQty,
   openWhatsAppChat,
 } from "@/lib/api";
-import { PublicSettings, SALE_UNIT_SHORT, SaleUnit } from "@shared/schema";
+import { FlyerMeta, PublicSettings, SALE_UNIT_SHORT, SaleUnit } from "@shared/schema";
 import { BrandEmblem } from "@/components/BrandLogo";
 import { Link } from "wouter";
 
@@ -44,6 +46,7 @@ interface CatalogPayload {
     status: string;
   };
   fruits: CatalogFruit[];
+  flyers?: FlyerMeta[];
 }
 
 export function PublicCatalogPage() {
@@ -54,6 +57,8 @@ export function PublicCatalogPage() {
     Record<string, { qty: number; orderUnit: SaleUnit; note: string }>
   >({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [flyerIdx, setFlyerIdx] = useState(0);
+  const [zoomedFlyerUrl, setZoomedFlyerUrl] = useState<string | null>(null);
 
   // Customer checkout fields
   const [customerName, setCustomerName] = useState("");
@@ -325,39 +330,104 @@ export function PublicCatalogPage() {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
-        {/* Arte oficial de divulgação */}
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden grid grid-cols-1 sm:grid-cols-5">
-          <img
-            src="/arte-feira-da-bibi.jpg"
-            alt="Feira da Bibi — Frutas sob encomenda, toda terça-feira, entregas a domicílio"
-            className="w-full sm:col-span-2 h-auto object-cover"
-            loading="eager"
-          />
-          <div className="sm:col-span-3 p-5 flex flex-col justify-center gap-3">
-            <span className="self-start text-[11px] font-extrabold uppercase tracking-wider bg-brand-lime text-brand-leaf px-2.5 py-0.5 rounded-full">
-              Toda terça-feira
-            </span>
-            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight">
-              Frutas fresquinhas selecionadas, entregues na sua casa 🍓🥭
-            </h2>
-            <ul className="text-sm text-slate-600 space-y-1">
-              <li>🧺 Monte seu pedido aqui embaixo em poucos toques</li>
-              <li>⚖️ Frutas no quilo são pesadas na hora — você paga o peso exato</li>
-              <li>🚚 Entregas a domicílio ou retirada</li>
-            </ul>
-            <button
-              onClick={() =>
-                openWhatsAppChat(
-                  data.settings.whatsapp,
-                  `Olá! Vim pelo cardápio da ${data.settings.storeName} 🍃`
-                )
-              }
-              className="self-start inline-flex items-center gap-2 px-4 h-10 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white font-bold text-xs"
-            >
-              <Send size={14} /> WhatsApp {data.settings.whatsapp}
-            </button>
-          </div>
-        </div>
+        {/* Artes oficiais de divulgação (Suporta 1 ou múltiplas artes em carrossel!) */}
+        {(() => {
+          const activeFlyers =
+            data.flyers !== undefined
+              ? data.flyers
+              : [
+                  {
+                    id: "default",
+                    title: "Arte Oficial Feira da Bibi",
+                    url: "/arte-feira-da-bibi.jpg",
+                    visibleInCatalog: true,
+                    createdAt: "",
+                  },
+                ];
+          if (activeFlyers.length === 0) return null;
+          const safeIdx = flyerIdx % activeFlyers.length;
+          const currentFl = activeFlyers[safeIdx];
+
+          return (
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden grid grid-cols-1 sm:grid-cols-5">
+              <div className="sm:col-span-2 relative bg-slate-50 flex flex-col justify-between">
+                <img
+                  src={currentFl.url}
+                  alt={currentFl.title}
+                  onClick={() => setZoomedFlyerUrl(currentFl.url)}
+                  className="w-full h-auto object-cover cursor-zoom-in"
+                  loading="eager"
+                />
+                {activeFlyers.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFlyerIdx(
+                          (prev) =>
+                            (prev - 1 + activeFlyers.length) % activeFlyers.length
+                        )
+                      }
+                      className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center shadow"
+                      aria-label="Arte anterior"
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFlyerIdx((prev) => (prev + 1) % activeFlyers.length)
+                      }
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center shadow"
+                      aria-label="Próxima arte"
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                    <div className="p-2 bg-white/95 border-t border-slate-100 flex items-center justify-center gap-1.5">
+                      {activeFlyers.map((fl, i) => (
+                        <button
+                          key={fl.id}
+                          type="button"
+                          onClick={() => setFlyerIdx(i)}
+                          className={`h-2 rounded-full transition-all ${
+                            i === safeIdx
+                              ? "w-6 bg-brand-red"
+                              : "w-2 bg-slate-300"
+                          }`}
+                          aria-label={`Ver ${fl.title}`}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="sm:col-span-3 p-5 flex flex-col justify-center gap-3">
+                <span className="self-start text-[11px] font-extrabold uppercase tracking-wider bg-brand-lime text-brand-leaf px-2.5 py-0.5 rounded-full">
+                  Toda terça-feira
+                </span>
+                <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight">
+                  Frutas fresquinhas selecionadas, entregues na sua casa 🍓🥭
+                </h2>
+                <ul className="text-sm text-slate-600 space-y-1">
+                  <li>🧺 Monte seu pedido aqui embaixo em poucos toques</li>
+                  <li>⚖️ Frutas no quilo são pesadas na hora — você paga o peso exato</li>
+                  <li>🚚 Entregas a domicílio ou retirada</li>
+                </ul>
+                <button
+                  onClick={() =>
+                    openWhatsAppChat(
+                      data.settings.whatsapp,
+                      `Olá! Vim pelo cardápio da ${data.settings.storeName} 🍃`
+                    )
+                  }
+                  className="self-start inline-flex items-center gap-2 px-4 h-10 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white font-bold text-xs"
+                >
+                  <Send size={14} /> WhatsApp {data.settings.whatsapp}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {data.settings.catalogStatus === "closed" ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-4 shadow-sm">
@@ -540,6 +610,27 @@ export function PublicCatalogPage() {
               {cartTotals.hasDynamicPrice ? "*" : ""}
             </span>
           </button>
+        </div>
+      )}
+
+      {/* Zoomed Flyer Lightbox */}
+      {zoomedFlyerUrl && (
+        <div
+          onClick={() => setZoomedFlyerUrl(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setZoomedFlyerUrl(null)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+          >
+            <X size={22} />
+          </button>
+          <img
+            src={zoomedFlyerUrl}
+            alt="Arte ampliada"
+            className="max-h-[90vh] max-w-full rounded-2xl shadow-2xl object-contain"
+          />
         </div>
       )}
 

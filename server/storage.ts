@@ -10,6 +10,7 @@ const DATA_DIR = IS_SERVERLESS
   ? path.join(os.tmpdir(), "feira-da-bibi-data")
   : path.resolve(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "feira-da-bibi.json");
+const FLYERS_FILE = path.join(DATA_DIR, "feira-da-bibi-flyers.json");
 
 function getNextTuesdayInfo(): { dateStr: string; label: string } {
   const now = new Date();
@@ -92,6 +93,7 @@ export function createInitialState(): DatabaseState {
       catalogStatus: "open",
       catalogBannerNote:
         "Encomendas abertas para a feira de terça-feira! Entregas a domicílio.",
+      showDefaultFlyerInCatalog: true,
       adminPin: process.env.ADMIN_PIN || "1234",
     },
     activeFairId: fairId,
@@ -100,6 +102,7 @@ export function createInitialState(): DatabaseState {
     fairs: [initialFair],
     batches: [],
     prepConversions: [],
+    flyers: [],
     orders: [],
     wastes: [],
     expenses: [],
@@ -150,6 +153,12 @@ class AppStorage {
             id TEXT PRIMARY KEY,
             payload JSONB NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+          CREATE TABLE IF NOT EXISTS feira_da_bibi_flyers (
+            id TEXT PRIMARY KEY,
+            mime_type TEXT NOT NULL,
+            data_base64 TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
         `);
         const res = await this.pool.query(
@@ -221,6 +230,7 @@ class AppStorage {
       })),
       batches: Array.isArray(raw.batches) ? raw.batches : [],
       prepConversions: Array.isArray(raw.prepConversions) ? raw.prepConversions : [],
+      flyers: Array.isArray(raw.flyers) ? raw.flyers : [],
       orders: Array.isArray(raw.orders) ? raw.orders : [],
       wastes: Array.isArray(raw.wastes) ? raw.wastes : [],
       expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
@@ -300,6 +310,77 @@ class AppStorage {
     this.writeChain = this.writeChain.then(() => this.persistFileOrDb(snapshot));
     await this.writeChain;
     return this.state;
+  }
+
+  private readLocalFlyersMap(): Record<string, { mimeType: string; dataBase64: string }> {
+    try {
+      if (fs.existsSync(FLYERS_FILE)) {
+        return JSON.parse(fs.readFileSync(FLYERS_FILE, "utf-8"));
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  }
+
+  async saveFlyerBinary(
+    id: string,
+    mimeType: string,
+    dataBase64: string
+  ): Promise<void> {
+    await this.init();
+    if (this.pool) {
+      await this.pool.query(
+        `INSERT INTO feira_da_bibi_flyers (id, mime_type, data_base64, created_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (id) DO UPDATE SET mime_type = EXCLUDED.mime_type, data_base64 = EXCLUDED.data_base64`,
+        [id, mimeType, dataBase64]
+      );
+      return;
+    }
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const map = this.readLocalFlyersMap();
+    map[id] = { mimeType, dataBase64 };
+    fs.writeFileSync(FLYERS_FILE, JSON.stringify(map), "utf-8");
+  }
+
+  async getFlyerBinary(
+    id: string
+  ): Promise<{ mimeType: string; buffer: Buffer } | null> {
+    await this.init();
+    if (this.pool) {
+      const res = await this.pool.query(
+        "SELECT mime_type, data_base64 FROM feira_da_bibi_flyers WHERE id = $1",
+        [id]
+      );
+      if (res.rows.length === 0) return null;
+      return {
+        mimeType: res.rows[0].mime_type,
+        buffer: Buffer.from(res.rows[0].data_base64, "base64"),
+      };
+    }
+    const map = this.readLocalFlyersMap();
+    const entry = map[id];
+    if (!entry) return null;
+    return {
+      mimeType: entry.mimeType,
+      buffer: Buffer.from(entry.dataBase64, "base64"),
+    };
+  }
+
+  async deleteFlyerBinary(id: string): Promise<void> {
+    await this.init();
+    if (this.pool) {
+      await this.pool.query("DELETE FROM feira_da_bibi_flyers WHERE id = $1", [id]);
+      return;
+    }
+    const map = this.readLocalFlyersMap();
+    if (map[id]) {
+      delete map[id];
+      fs.writeFileSync(FLYERS_FILE, JSON.stringify(map), "utf-8");
+    }
   }
 }
 

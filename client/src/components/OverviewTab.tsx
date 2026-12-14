@@ -16,12 +16,16 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Upload,
+  Eye,
+  EyeOff,
   X,
 } from "lucide-react";
 import {
   AdminStateResponse,
   apiRequest,
   buildExecutiveSummaryWhatsApp,
+  compressImageToDataUrl,
   formatCurrency,
   formatDateBR,
   formatQty,
@@ -34,6 +38,7 @@ import {
 } from "@shared/analytics";
 import {
   FairCycle,
+  FlyerMeta,
   computeOrderTotals,
   getEffectiveItemQty,
   SALE_UNIT_SHORT,
@@ -70,6 +75,78 @@ export function OverviewTab({
   const [resetDynamicPrices, setResetDynamicPrices] = useState(true);
   const [copiedExec, setCopiedExec] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [selectedFlyerId, setSelectedFlyerId] = useState<string>("default");
+  const [uploadingFlyer, setUploadingFlyer] = useState(false);
+
+  const allFlyers: FlyerMeta[] = [
+    ...(state.flyers || []),
+    {
+      id: "default",
+      title: "Arte Oficial Padrão",
+      url: "/arte-feira-da-bibi.jpg",
+      visibleInCatalog: state.settings.showDefaultFlyerInCatalog !== false,
+      isDefault: true,
+      createdAt: "",
+    },
+  ];
+  const currentFlyer =
+    allFlyers.find((f) => f.id === selectedFlyerId) || allFlyers[0];
+
+  const handleUploadFlyer = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingFlyer(true);
+    try {
+      const cleanTitle = file.name.replace(/\.[^.]+$/, "").slice(0, 40);
+      const dataUrl = await compressImageToDataUrl(file, 1280, 0.85);
+      const created = await apiRequest<FlyerMeta>("/api/admin/flyers", {
+        method: "POST",
+        body: JSON.stringify({
+          title: cleanTitle || "Nova Arte",
+          dataUrl,
+          visibleInCatalog: true,
+        }),
+      });
+      await onRefresh();
+      setSelectedFlyerId(created.id);
+      notify("Nova arte enviada e adicionada ao Cardápio Online!");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao enviar a arte.", "error");
+    } finally {
+      setUploadingFlyer(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleToggleFlyerCatalog = async (flyer: FlyerMeta) => {
+    try {
+      await apiRequest(`/api/admin/flyers/${flyer.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ visibleInCatalog: !flyer.visibleInCatalog }),
+      });
+      await onRefresh();
+      notify(
+        !flyer.visibleInCatalog
+          ? "Arte ativada no Cardápio Online!"
+          : "Arte ocultada do Cardápio Online."
+      );
+    } catch (err: any) {
+      notify(err.message, "error");
+    }
+  };
+
+  const handleDeleteFlyer = async (flyer: FlyerMeta) => {
+    if (flyer.isDefault) return;
+    if (!window.confirm(`Excluir a arte "${flyer.title}"?`)) return;
+    try {
+      await apiRequest(`/api/admin/flyers/${flyer.id}`, { method: "DELETE" });
+      setSelectedFlyerId("default");
+      await onRefresh();
+      notify("Arte removida.");
+    } catch (err: any) {
+      notify(err.message, "error");
+    }
+  };
 
   const catalogUrl = `${window.location.origin}/cardapio`;
   const paidPercent =
@@ -812,37 +889,96 @@ export function OverviewTab({
         </div>
       </div>
 
-      {/* Arte de Divulgação */}
+      {/* Artes de Divulgação (Com Upload de Novas Artes!) */}
       <div className="bg-white rounded-3xl border border-slate-200/90 p-4 sm:p-5 shadow-xs grid grid-cols-1 sm:grid-cols-4 gap-4 items-center">
-        <img
-          src="/arte-feira-da-bibi.jpg"
-          alt="Arte de divulgação Feira da Bibi"
-          className="w-full max-w-[220px] mx-auto sm:col-span-1 rounded-2xl border border-slate-200 shadow-sm"
-        />
+        <div className="space-y-2 sm:col-span-1">
+          <img
+            src={currentFlyer.url}
+            alt={currentFlyer.title}
+            className="w-full max-w-[220px] mx-auto rounded-2xl border border-slate-200 shadow-sm object-cover"
+          />
+          {allFlyers.length > 1 && (
+            <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+              {allFlyers.map((fl) => (
+                <button
+                  key={fl.id}
+                  type="button"
+                  onClick={() => setSelectedFlyerId(fl.id)}
+                  className={`relative w-12 h-14 rounded-xl overflow-hidden border-2 transition ${
+                    fl.id === currentFlyer.id
+                      ? "border-brand-red ring-2 ring-brand-red/25"
+                      : "border-slate-200 opacity-70 hover:opacity-100"
+                  }`}
+                  title={fl.title}
+                >
+                  <img
+                    src={fl.url}
+                    alt={fl.title}
+                    className="w-full h-full object-cover"
+                  />
+                  {fl.visibleInCatalog && (
+                    <span className="absolute bottom-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-brand-emerald border border-white" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="sm:col-span-3 space-y-3">
-          <div>
-            <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
-              Arte de Divulgação
-            </h3>
-            <p className="text-xs text-slate-500">
-              Ela já aparece no topo do Cardápio Online. Baixe para postar no Status/Instagram ou compartilhe junto com o link de pedidos.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900">
+                  Artes de Divulgação
+                </h3>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                    currentFlyer.visibleInCatalog
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {currentFlyer.visibleInCatalog
+                    ? "Visível no Cardápio ✓"
+                    : "Oculta no Cardápio"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Selecionada: <strong>{currentFlyer.title}</strong>. Envie novas artes promocionais ou tabelas da semana — todas as marcadas como visíveis aparecem no Cardápio Online!
+              </p>
+            </div>
+
+            <label className="h-10 px-3.5 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-2xs transition">
+              <Upload size={14} />
+              <span>{uploadingFlyer ? "Enviando..." : "+ Enviar Outra Arte"}</span>
+              <input
+                type="file"
+                accept="image/*"
+                disabled={uploadingFlyer}
+                onChange={handleUploadFlyer}
+                className="hidden"
+              />
+            </label>
           </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <a
-              href="/arte-feira-da-bibi.jpg"
-              download="arte-feira-da-bibi.jpg"
+              href={currentFlyer.url}
+              download={`${currentFlyer.title.replace(/\s+/g, "-").toLowerCase()}.jpg`}
               className="h-10 px-3 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold flex items-center justify-center gap-1.5"
             >
-              <Download size={14} /> Baixar Arte
+              <Download size={14} /> Baixar Esta Arte
             </a>
             <button
               type="button"
               onClick={async () => {
                 const text = `🍃 ${state.settings.storeName} — Frutas sob encomenda toda terça-feira! Faça seu pedido: ${catalogUrl}`;
                 try {
-                  const blob = await (await fetch("/arte-feira-da-bibi.jpg")).blob();
-                  const file = new File([blob], "arte-feira-da-bibi.jpg", { type: blob.type });
+                  const blob = await (await fetch(currentFlyer.url)).blob();
+                  const file = new File([blob], "arte-feira-da-bibi.jpg", {
+                    type: blob.type || "image/jpeg",
+                  });
                   const nav: any = navigator;
                   if (nav.canShare && nav.canShare({ files: [file] })) {
                     await nav.share({ files: [file], text });
@@ -869,6 +1005,34 @@ export function OverviewTab({
               {copiedLink ? <Check size={14} /> : <Copy size={14} />}
               {copiedLink ? "Copiado!" : "Copiar Link"}
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => handleToggleFlyerCatalog(currentFlyer)}
+              className="text-xs font-bold text-slate-600 hover:text-brand-leaf flex items-center gap-1.5"
+            >
+              {currentFlyer.visibleInCatalog ? (
+                <>
+                  <EyeOff size={14} /> Ocultar esta arte do Cardápio Online
+                </>
+              ) : (
+                <>
+                  <Eye size={14} /> Mostrar esta arte no Cardápio Online
+                </>
+              )}
+            </button>
+
+            {!currentFlyer.isDefault && (
+              <button
+                type="button"
+                onClick={() => handleDeleteFlyer(currentFlyer)}
+                className="text-xs font-bold text-red-600 hover:underline flex items-center gap-1"
+              >
+                <Trash2 size={13} /> Excluir esta arte
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import {
   Customer,
   ExtraExpense,
   FairCycle,
+  FlyerMeta,
   fruitInputSchema,
   loginSchema,
   normalizeText,
@@ -147,7 +148,22 @@ export function registerRoutes(app: Express) {
     });
   });
 
-  // --- PUBLIC CATALOG & ONLINE ORDERING ---
+  // --- PUBLIC FLYERS & CATALOG ---
+  app.get("/api/public/flyers/:id", async (req, res) => {
+    try {
+      const found = await storage.getFlyerBinary(req.params.id);
+      if (!found) {
+        res.status(404).send("Arte não encontrada");
+        return;
+      }
+      res.setHeader("Content-Type", found.mimeType);
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.send(found.buffer);
+    } catch {
+      res.status(500).send("Erro ao carregar arte");
+    }
+  });
+
   app.get("/api/public/catalog", (_req, res) => {
     const state = storage.getState();
     const activeFair =
@@ -183,6 +199,23 @@ export function registerRoutes(app: Express) {
         availableReadyStockQty: s.availableReadyStockQty,
       }));
 
+    const publicFlyers: FlyerMeta[] = [];
+    if (state.settings.showDefaultFlyerInCatalog !== false) {
+      publicFlyers.push({
+        id: "default",
+        title: "Arte Oficial Feira da Bibi",
+        url: "/arte-feira-da-bibi.jpg",
+        visibleInCatalog: true,
+        isDefault: true,
+        createdAt: "",
+      });
+    }
+    for (const fl of state.flyers || []) {
+      if (fl.visibleInCatalog) {
+        publicFlyers.push(fl);
+      }
+    }
+
     res.json({
       settings: toPublicSettings(),
       fair: {
@@ -192,6 +225,7 @@ export function registerRoutes(app: Express) {
         status: activeFair.status,
       },
       fruits: catalogItems,
+      flyers: publicFlyers,
     });
   });
 
@@ -378,6 +412,93 @@ export function registerRoutes(app: Express) {
     });
 
     res.json({ settings: toPublicSettings(), newToken });
+  });
+
+  // --- PROMOTIONAL FLYERS (ARTES DE DIVULGAÇÃO) ---
+  app.post("/api/admin/flyers", requireAdmin, async (req, res) => {
+    const { title, dataUrl, visibleInCatalog } = req.body || {};
+    if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) {
+      res.status(400).json({ message: "Envie um arquivo de imagem válido (JPG, PNG ou WebP)." });
+      return;
+    }
+    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) {
+      res.status(400).json({ message: "Formato de imagem inválido." });
+      return;
+    }
+    const [, mimeType, base64Payload] = match;
+    if (base64Payload.length > 3_500_000) {
+      res.status(400).json({ message: "A imagem é muito grande (máximo ~2,5 MB após otimização)." });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    await storage.saveFlyerBinary(id, mimeType, base64Payload);
+
+    const meta: FlyerMeta = {
+      id,
+      title:
+        typeof title === "string" && title.trim()
+          ? title.trim()
+          : `Arte ${new Date().toLocaleDateString("pt-BR")}`,
+      url: `/api/public/flyers/${id}`,
+      visibleInCatalog: visibleInCatalog !== false,
+      createdAt: new Date().toISOString(),
+    };
+
+    await storage.update((draft) => {
+      if (!draft.flyers) draft.flyers = [];
+      draft.flyers.unshift(meta);
+    });
+
+    res.status(201).json(meta);
+  });
+
+  app.patch("/api/admin/flyers/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = req.body || {};
+
+    if (id === "default") {
+      await storage.update((draft) => {
+        if (typeof body.visibleInCatalog === "boolean") {
+          draft.settings.showDefaultFlyerInCatalog = body.visibleInCatalog;
+        }
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    let found = false;
+    await storage.update((draft) => {
+      const fl = (draft.flyers || []).find((x) => x.id === id);
+      if (!fl) return;
+      found = true;
+      if (typeof body.visibleInCatalog === "boolean") {
+        fl.visibleInCatalog = body.visibleInCatalog;
+      }
+      if (typeof body.title === "string" && body.title.trim()) {
+        fl.title = body.title.trim();
+      }
+    });
+
+    if (!found) {
+      res.status(404).json({ message: "Arte não encontrada." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/flyers/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (id === "default") {
+      res.status(400).json({ message: "A arte padrão original não pode ser excluída (apenas ocultada)." });
+      return;
+    }
+    await storage.deleteFlyerBinary(id);
+    await storage.update((draft) => {
+      draft.flyers = (draft.flyers || []).filter((x) => x.id !== id);
+    });
+    res.json({ ok: true });
   });
 
   // --- FAIRS (CICLOS DE TERÇA-FEIRA) ---

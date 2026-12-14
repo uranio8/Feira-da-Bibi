@@ -42,6 +42,15 @@ export const SALE_UNIT_SHORT: Record<SaleUnit, string> = {
   fatia: "pct",
 };
 
+export interface FlyerMeta {
+  id: string;
+  title: string;
+  url: string;
+  visibleInCatalog: boolean;
+  isDefault?: boolean;
+  createdAt: string;
+}
+
 export interface AppSettings {
   storeName: string;
   tagline: string;
@@ -53,6 +62,7 @@ export interface AppSettings {
   defaultMarginPercent: number;
   catalogStatus: "open" | "ready_stock_only" | "closed";
   catalogBannerNote: string;
+  showDefaultFlyerInCatalog?: boolean;
   adminPin: string;
 }
 
@@ -197,6 +207,7 @@ export interface DatabaseState {
   fairs: FairCycle[];
   batches: PurchaseBatch[];
   prepConversions?: PrepConversion[];
+  flyers?: FlyerMeta[];
   orders: Order[];
   wastes: WasteRecord[];
   expenses: ExtraExpense[];
