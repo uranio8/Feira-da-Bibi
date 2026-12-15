@@ -6,6 +6,7 @@ import {
   Scale,
   FileSpreadsheet,
   SlidersHorizontal,
+  BarChart3,
   Wifi,
   WifiOff,
   LogOut,
@@ -28,6 +29,7 @@ import { PurchasesStockTab } from "@/components/PurchasesStockTab";
 import { SeparationBillingTab } from "@/components/SeparationBillingTab";
 import { SpreadsheetExportTab } from "@/components/SpreadsheetExportTab";
 import { CatalogSettingsTab } from "@/components/CatalogSettingsTab";
+import { FinancialControlTab } from "@/components/FinancialControlTab";
 
 export function AdminDashboard() {
   const [authenticated, setAuthenticated] = useState<boolean>(!!getAuthToken());
@@ -178,6 +180,13 @@ export function AdminDashboard() {
       badge: 0,
     },
     {
+      id: "analytics",
+      label: "Desempenho",
+      shortLabel: "Desempenho",
+      icon: BarChart3,
+      badge: 0,
+    },
+    {
       id: "more",
       label: "Catálogo & Ajustes",
       shortLabel: "Ajustes",
@@ -254,6 +263,20 @@ export function AdminDashboard() {
               <ExternalLink size={13} />
               <span className="hidden sm:inline">Cardápio</span>
             </a>
+
+            {/* Mobile Desempenho button */}
+            <button
+              onClick={() => handleNavigate("analytics")}
+              className={`md:hidden h-8 px-2 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+                activeTab === "analytics"
+                  ? "bg-brand-leaf text-white border-brand-leaf"
+                  : "border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+              title="Desempenho & Preços"
+            >
+              <BarChart3 size={14} />
+              <span className="hidden xs:inline">Análise</span>
+            </button>
 
             {/* Mobile Catálogo & Ajustes button */}
             <button
@@ -428,6 +451,15 @@ export function AdminDashboard() {
             fruitSummaries={fruitSummaries}
             onRefresh={fetchState}
             onNavigateTab={handleNavigate}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === "analytics" && (
+          <FinancialControlTab
+            state={state}
+            activeFair={activeFair}
+            onRefresh={fetchState}
             notify={notify}
           />
         )}
