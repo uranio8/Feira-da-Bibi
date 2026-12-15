@@ -82,6 +82,11 @@ const SEED_CORPUS: Array<{ text: string; intent: LearnedIntent }> = [
   { text: "acabou o caqui esta em falta", intent: "out_of_stock" },
   { text: "nao encontrei goiaba boa hoje", intent: "out_of_stock" },
   { text: "sem kiwi na feira hoje", intent: "out_of_stock" },
+  { text: "nao consegui comprar a banana prata do vitor davi", intent: "out_of_stock" },
+  { text: "nao deu pra comprar pegar o morango da maria", intent: "out_of_stock" },
+  { text: "da baixa na banana do davi nao consegui pegar", intent: "out_of_stock" },
+  { text: "coloca em falta tira do pedido do cliente", intent: "out_of_stock" },
+  { text: "ficou faltando a manga pra cristiane", intent: "out_of_stock" },
   // query_shopping
   { text: "o que falta comprar hoje na ceasa", intent: "query_shopping" },
   { text: "me mostra a lista de compras pendente", intent: "query_shopping" },

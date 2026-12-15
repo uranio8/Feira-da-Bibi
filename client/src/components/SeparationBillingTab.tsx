@@ -12,6 +12,7 @@ import {
   MapPin,
   Eye,
   Lock,
+  Ban,
 } from "lucide-react";
 import {
   AdminStateResponse,
@@ -135,6 +136,34 @@ export function SeparationBillingTab({
           ? "confirmed"
           : order.status,
     });
+  };
+
+  const handleToggleItemOutOfStock = async (order: Order, item: OrderItem) => {
+    const nextOut = !item.outOfStock;
+    const nextItems = order.items.map((x) =>
+      x.id === item.id
+        ? {
+            ...x,
+            outOfStock: nextOut,
+            separated: nextOut ? true : x.separated,
+          }
+        : x
+    );
+    const allDone = nextItems.every((x) => x.separated);
+    await updateOrderPatch(order.id, {
+      items: nextItems,
+      status:
+        allDone && order.status !== "delivered"
+          ? "separated"
+          : !allDone && order.status === "separated"
+          ? "confirmed"
+          : order.status,
+    });
+    notify(
+      nextOut
+        ? `${item.fruitName} marcada como "Em falta" (R$ 0) só para ${order.customerName}.`
+        : `${item.fruitName} voltou ao normal no pedido de ${order.customerName}.`
+    );
   };
 
   const handleItemFieldBlur = async (
@@ -417,34 +446,52 @@ export function SeparationBillingTab({
                         return (
                           <tr key={item.id} className="hover:bg-slate-50/80">
                             <td className="py-2 px-3 bg-amber-50/60 font-bold text-slate-900">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleItemSeparated(order, item)}
+                                    className="shrink-0"
+                                  >
+                                    {item.separated ? (
+                                      <CheckSquare
+                                        size={17}
+                                        className="text-brand-emerald"
+                                      />
+                                    ) : (
+                                      <Square size={17} className="text-slate-400" />
+                                    )}
+                                  </button>
+                                  <span className={item.outOfStock ? "line-through opacity-60" : ""}>
+                                    {item.emoji} {item.fruitName}
+                                    {item.outOfStock && (
+                                      <span className="ml-1.5 inline-block text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 no-underline">
+                                        Em falta (R$ 0)
+                                      </span>
+                                    )}
+                                    {item.itemNotes ? (
+                                      <span className="block text-[10px] font-normal text-slate-500">
+                                        {item.itemNotes}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => handleToggleItemSeparated(order, item)}
-                                  className="shrink-0"
+                                  onClick={() => handleToggleItemOutOfStock(order, item)}
+                                  title={
+                                    item.outOfStock
+                                      ? "Desmarcar 'Em falta' neste pedido"
+                                      : "Marcar 'Em falta' somente neste pedido"
+                                  }
+                                  className={`p-1 rounded-lg border shrink-0 transition ${
+                                    item.outOfStock
+                                      ? "bg-rose-100 border-rose-300 text-rose-700"
+                                      : "border-transparent text-slate-300 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50"
+                                  }`}
                                 >
-                                  {item.separated ? (
-                                    <CheckSquare
-                                      size={17}
-                                      className="text-brand-emerald"
-                                    />
-                                  ) : (
-                                    <Square size={17} className="text-slate-400" />
-                                  )}
+                                  <Ban size={13} />
                                 </button>
-                                <span className={item.outOfStock ? "line-through opacity-60" : ""}>
-                                  {item.emoji} {item.fruitName}
-                                  {item.outOfStock && (
-                                    <span className="ml-1.5 inline-block text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 no-underline">
-                                      Em falta (R$ 0)
-                                    </span>
-                                  )}
-                                  {item.itemNotes ? (
-                                    <span className="block text-[10px] font-normal text-slate-500">
-                                      {item.itemNotes}
-                                    </span>
-                                  ) : null}
-                                </span>
                               </div>
                             </td>
 
@@ -653,9 +700,18 @@ export function SeparationBillingTab({
                               <Square size={20} className="text-slate-400 shrink-0" />
                             )}
                             <div className="min-w-0">
-                              <p className="font-bold text-sm text-slate-900 truncate">
+                              <p
+                                className={`font-bold text-sm text-slate-900 truncate ${
+                                  item.outOfStock ? "line-through opacity-60" : ""
+                                }`}
+                              >
                                 {item.emoji} {item.fruitName}
                               </p>
+                              {item.outOfStock && (
+                                <span className="inline-block text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 mt-0.5">
+                                  Em falta (R$ 0)
+                                </span>
+                              )}
                               <p className="text-xs text-slate-600">
                                 Pediu:{" "}
                                 <strong>
@@ -667,22 +723,39 @@ export function SeparationBillingTab({
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0">
-                            <span className="font-mono text-sm font-extrabold text-cyan-950 block">
-                              {valorTotal !== null
-                                ? formatCurrency(valorTotal)
-                                : "Pesar"}
-                            </span>
-                            {sheetMode === "pessoal" && lucro !== null && (
-                              <span
-                                className={`font-mono text-[11px] font-bold ${
-                                  lucro >= 0 ? "text-brand-emerald" : "text-red-600"
-                                }`}
-                              >
-                                Lucro: {lucro > 0 ? "+" : ""}
-                                {formatCurrency(lucro)}
+                          <div className="text-right shrink-0 flex items-center gap-2">
+                            <div>
+                              <span className="font-mono text-sm font-extrabold text-cyan-950 block">
+                                {valorTotal !== null
+                                  ? formatCurrency(valorTotal)
+                                  : "Pesar"}
                               </span>
-                            )}
+                              {sheetMode === "pessoal" && lucro !== null && (
+                                <span
+                                  className={`font-mono text-[11px] font-bold ${
+                                    lucro >= 0 ? "text-brand-emerald" : "text-red-600"
+                                  }`}
+                                >
+                                  Lucro: {lucro > 0 ? "+" : ""}
+                                  {formatCurrency(lucro)}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleItemOutOfStock(order, item);
+                              }}
+                              title="Marcar/Desmarcar 'Em falta' só neste pedido"
+                              className={`p-1.5 rounded-lg border transition ${
+                                item.outOfStock
+                                  ? "bg-rose-100 border-rose-300 text-rose-700"
+                                  : "border-slate-200 text-slate-400 hover:text-rose-600"
+                              }`}
+                            >
+                              <Ban size={14} />
+                            </button>
                           </div>
                         </div>
 

@@ -1041,17 +1041,174 @@ async function toolRegisterOrder(
   return `Pedido criado para 🛍️ ${createdOrder.customerName}: ${summaryItems}.${warn}`;
 }
 
+const NON_CUSTOMER_WORDS = new Set([
+  "ceasa",
+  "feira",
+  "hoje",
+  "catalogo",
+  "cardapio",
+  "sistema",
+  "lista",
+  "banca",
+  "galpao",
+  "box",
+  "fornecedor",
+  "estoque",
+  "todo",
+  "todos",
+  "toda",
+  "todas",
+  "mundo",
+  "geral",
+  "cliente",
+  "clientes",
+  "pedido",
+  "pedidos",
+  "ninguem",
+  "polpa",
+  "consumo",
+  "grande",
+  "pequena",
+  "madura",
+  "maduro",
+  "verde",
+  "primeira",
+  "cortada",
+  "cortado",
+]);
+
+function resolveCustomerTargetForOutOfStock(
+  fairOrders: Order[],
+  fruit: FruitItem,
+  explicitCustomerName?: string,
+  rawMessage?: string
+):
+  | { mode: "all" }
+  | { mode: "customer"; orders: Order[] }
+  | { mode: "not_found"; attemptedName: string; ordersWithFruit: Order[] } {
+  const fruitWords = new Set(
+    normalizeText(fruit.name)
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 2)
+  );
+
+  const searchSource = (explicitCustomerName || rawMessage || "").trim();
+  const normSource = normalizeText(searchSource).replace(/[^a-z0-9\s]/g, " ");
+  const sourceWords = new Set(
+    normSource.split(/\s+/).filter((w) => w.length >= 2)
+  );
+
+  const scored: Array<{ order: Order; score: number; hasFruit: boolean }> = [];
+
+  for (const order of fairOrders) {
+    const custNorm = normalizeText(order.customerName)
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!custNorm) continue;
+
+    const custTokens = custNorm
+      .split(/\s+/)
+      .filter(
+        (t) =>
+          t.length >= 3 &&
+          !fruitWords.has(t) &&
+          !NON_CUSTOMER_WORDS.has(t) &&
+          !STOPWORDS.has(t)
+      );
+
+    let score = 0;
+    if (custNorm.length >= 3 && ` ${normSource} `.includes(` ${custNorm} `)) {
+      score += 100 + custNorm.length;
+    } else if (custTokens.length > 0) {
+      let matched = 0;
+      for (const ct of custTokens) {
+        if (sourceWords.has(ct)) {
+          matched += 1;
+          score += 35;
+        }
+      }
+      if (matched === custTokens.length && matched > 1) {
+        score += 30;
+      }
+    }
+
+    if (score > 0) {
+      const hasFruit = order.items.some((i) => i.fruitId === fruit.id);
+      if (hasFruit) score += 25;
+      scored.push({ order, score, hasFruit });
+    }
+  }
+
+  if (scored.length > 0) {
+    scored.sort((a, b) => b.score - a.score);
+    const bestScore = scored[0].score;
+    // Keep tied top matches (e.g. same customer with 2 orders)
+    const topMatches = scored
+      .filter((s) => s.score >= bestScore - 10)
+      .map((s) => s.order);
+    return { mode: "customer", orders: topMatches };
+  }
+
+  // Check if user explicitly named a person who doesn't have an order in this fair
+  let attemptedName = (explicitCustomerName || "").trim();
+  if (!attemptedName && rawMessage) {
+    const tailMatch = normalizeText(rawMessage).match(
+      /(?:pedido\s+(?:do|da|de)|pro|pra|para\s+o|para\s+a|\bdo|\bda)\s+([a-z]{3,}(?:\s+[a-z]{2,}){0,2})\s*[.!?]*$/
+    );
+    if (tailMatch) {
+      const candWords = tailMatch[1]
+        .split(/\s+/)
+        .filter(
+          (w) =>
+            w.length >= 3 &&
+            !fruitWords.has(w) &&
+            !NON_CUSTOMER_WORDS.has(w) &&
+            !STOPWORDS.has(w)
+        );
+      if (candWords.length > 0) {
+        attemptedName = candWords.join(" ");
+      }
+    }
+  }
+
+  if (attemptedName) {
+    const cleanAttempt = normalizeText(attemptedName);
+    const isGeneric = cleanAttempt
+      .split(/\s+/)
+      .every((w) => NON_CUSTOMER_WORDS.has(w) || fruitWords.has(w));
+    if (!isGeneric) {
+      const ordersWithFruit = fairOrders.filter((o) =>
+        o.items.some((i) => i.fruitId === fruit.id)
+      );
+      return {
+        mode: "not_found",
+        attemptedName,
+        ordersWithFruit,
+      };
+    }
+  }
+
+  return { mode: "all" };
+}
+
 export async function markFruitOutOfStockInState(
   fruitId: string,
   fairId: string,
-  hideFromCatalog = true
+  hideFromCatalog = true,
+  targetOrderIds?: string[]
 ): Promise<{
   fruit: FruitItem;
-  affectedCustomers: AiAffectedCustomer[];
+  affectedCustomers: Array<AiAffectedCustomer & { isPaid?: boolean }>;
   hiddenFromCatalog: boolean;
 }> {
   let updatedFruit!: FruitItem;
-  const affectedCustomers: AiAffectedCustomer[] = [];
+  const affectedCustomers: Array<AiAffectedCustomer & { isPaid?: boolean }> = [];
+  const targetSet =
+    targetOrderIds && targetOrderIds.length > 0
+      ? new Set(targetOrderIds)
+      : null;
 
   await storage.update((draft) => {
     const fruit = draft.fruits.find((f) => f.id === fruitId);
@@ -1063,21 +1220,31 @@ export async function markFruitOutOfStockInState(
 
     for (const order of draft.orders) {
       if (order.fairId !== fairId || order.status === "cancelled") continue;
+      if (targetSet && !targetSet.has(order.id)) continue;
+
       let touched = false;
       for (const item of order.items) {
         if (item.fruitId === fruit.id && !item.outOfStock) {
           item.outOfStock = true;
+          item.separated = true;
           touched = true;
         }
       }
       if (touched) {
         const firstName = order.customerName.trim().split(/\s+/)[0] || "cliente";
-        const whatsappText = `Olá ${firstName}! 😊 Passando pra avisar que hoje na Ceasa não conseguimos encontrar *${fruit.name}* disponível/em boa qualidade, então colocamos esse item como *Em falta* (não será cobrado no seu pedido). Se quiser substituir por outra fruta, é só me responder por aqui! 🍓`;
+        const isPaid = order.paymentStatus === "paid";
+        const whatsappText = isPaid
+          ? `Olá ${firstName}! 😊 Passando pra avisar que hoje na Ceasa infelizmente não conseguimos *${fruit.name}* suficiente/no ponto ideal para o seu pedido. Como seu pedido já está pago, me avisa se prefere que a gente devolva o valor dela no Pix, deixe de crédito pra próxima terça ou substitua por outra fruta! 🍓`
+          : targetSet
+          ? `Olá ${firstName}! 😊 Passando pra avisar que hoje na Ceasa infelizmente não conseguimos *${fruit.name}* suficiente/no ponto ideal para o seu pedido, então colocamos esse item como *Em falta* (não será cobrado). Se quiser substituir por outra fruta, é só me responder por aqui! 🍓`
+          : `Olá ${firstName}! 😊 Passando pra avisar que hoje na Ceasa não conseguimos encontrar *${fruit.name}* disponível/em boa qualidade, então colocamos esse item como *Em falta* (não será cobrado no seu pedido). Se quiser substituir por outra fruta, é só me responder por aqui! 🍓`;
+
         affectedCustomers.push({
           orderId: order.id,
           customerName: order.customerName,
           customerPhone: order.customerPhone,
           whatsappText,
+          isPaid,
         });
       }
     }
@@ -1092,7 +1259,11 @@ export async function markFruitOutOfStockInState(
 
 async function toolMarkFruitOutOfStock(
   env: ToolExecEnv,
-  args: { fruitName?: string }
+  args: {
+    fruitName?: string;
+    customerName?: string;
+    hideFromCatalog?: boolean;
+  }
 ): Promise<string> {
   const state = storage.getState();
   let fruit = args.fruitName
@@ -1102,10 +1273,59 @@ async function toolMarkFruitOutOfStock(
     fruit = state.fruits.find((f) => f.id === env.context.lastFruitId) || null;
   }
   if (!fruit) {
-    return "Qual fruta faltou na Ceasa? (ex: 'não tinha murici na ceasa').";
+    return "Qual fruta faltou? (ex: 'não tinha murici na ceasa' ou 'não consegui comprar a banana prata do Vitor Davi').";
   }
 
-  const res = await markFruitOutOfStockInState(fruit.id, env.fairId, true);
+  const fairOrders = state.orders.filter(
+    (o) => o.fairId === env.fairId && o.status !== "cancelled"
+  );
+
+  const targetResolution = resolveCustomerTargetForOutOfStock(
+    fairOrders,
+    fruit,
+    args.customerName,
+    env.rawUserMessage
+  );
+
+  if (targetResolution.mode === "not_found") {
+    const whoHas = targetResolution.ordersWithFruit
+      .map((o) => o.customerName)
+      .join(", ");
+    return whoHas
+      ? `Não encontrei pedido aberto de **"${targetResolution.attemptedName}"** nesta feira. Quem pediu ${fruit.emoji} **${fruit.name}** hoje foi: **${whoHas}**. Para qual deles você quer marcar em falta?`
+      : `Não encontrei pedido de **"${targetResolution.attemptedName}"** e nenhum cliente pediu **${fruit.name}** nesta feira.`;
+  }
+
+  const isSingleCustomer = targetResolution.mode === "customer";
+  const targetOrderIds = isSingleCustomer
+    ? targetResolution.orders.map((o) => o.id)
+    : undefined;
+
+  if (isSingleCustomer) {
+    const anyHasFruit = targetResolution.orders.some((o) =>
+      o.items.some((i) => i.fruitId === fruit!.id)
+    );
+    if (!anyHasFruit) {
+      const custNames = targetResolution.orders
+        .map((o) => o.customerName)
+        .join(", ");
+      return `Encontrei o pedido de **${custNames}**, mas não há **${fruit.name}** nesse pedido.`;
+    }
+  }
+
+  // When giving write-off for a specific customer, keep fruit visible in catalog by default!
+  const shouldHideCatalog =
+    args.hideFromCatalog !== undefined
+      ? args.hideFromCatalog
+      : !isSingleCustomer;
+
+  const res = await markFruitOutOfStockInState(
+    fruit.id,
+    env.fairId,
+    shouldHideCatalog,
+    targetOrderIds
+  );
+
   if (env.rawUserMessage) {
     await storage.update((draft) => {
       recordLearnedInteraction(draft, {
@@ -1120,31 +1340,58 @@ async function toolMarkFruitOutOfStock(
   env.context.lastFruitName = fruit.name;
 
   const affectedCount = res.affectedCustomers.length;
+  const actionEntityId = isSingleCustomer
+    ? `oos_orders:${env.fairId}:${fruit.id}:${(targetOrderIds || []).join(",")}`
+    : `oos_all:${env.fairId}:${fruit.id}`;
+
+  env.context.lastActionType = "fruit_out_of_stock";
+  env.context.lastActionEntityId = actionEntityId;
+
+  const names = res.affectedCustomers.map((c) => c.customerName).join(", ");
+  const paidCustomers = res.affectedCustomers.filter((c) => c.isPaid);
+
   env.actions.push({
-    id: fruit.id,
+    id: actionEntityId,
     type: "fruit_out_of_stock",
-    title: `Em falta: ${fruit.name}`,
-    subtitle:
-      affectedCount > 0
-        ? `Marcado como "Em falta" em ${affectedCount} ${
-            affectedCount === 1 ? "pedido" : "pedidos"
-          } (não cobrado) e ocultado do Cardápio Online`
-        : `Ocultado do Cardápio Online (nenhum pedido aberto tinha essa fruta)`,
+    title: isSingleCustomer
+      ? `Em falta p/ ${names || "cliente"}: ${fruit.name}`
+      : `Em falta geral: ${fruit.name}`,
+    subtitle: isSingleCustomer
+      ? `Baixa dada somente no pedido de ${names} (R$ 0,00 — demais pedidos e cardápio mantidos)`
+      : affectedCount > 0
+      ? `Marcado como "Em falta" em ${affectedCount} ${
+          affectedCount === 1 ? "pedido" : "pedidos"
+        } (não cobrado) e ocultado do Cardápio Online`
+      : `Ocultado do Cardápio Online (nenhum pedido aberto tinha essa fruta)`,
     emoji: "🚫",
     fruitId: fruit.id,
     fruitName: fruit.name,
     affectedCustomers: res.affectedCustomers,
-    canUndo: false,
+    canUndo: true,
   });
 
   if (affectedCount === 0) {
-    return `Pronto! ${fruit.emoji} **${fruit.name}** foi ocultada do Cardápio Online para ninguém pedir hoje. Nenhum cliente tinha pedido ela ainda.`;
+    return isSingleCustomer
+      ? `Esse item já estava marcado como **"Em falta"** no pedido selecionado.`
+      : `Pronto! ${fruit.emoji} **${fruit.name}** foi ocultada do Cardápio Online para ninguém pedir hoje. Nenhum cliente tinha pedido ela ainda.`;
   }
 
-  const names = res.affectedCustomers.map((c) => c.customerName).join(", ");
+  const paidNotice =
+    paidCustomers.length > 0
+      ? `\n\n⚠️ *Atenção:* o pedido de **${paidCustomers
+          .map((p) => p.customerName)
+          .join(
+            ", "
+          )}** já estava marcado como **Pago ✓** — a mensagem abaixo já pergunta se prefere estorno no Pix, crédito ou troca por outra fruta!`
+      : "";
+
+  if (isSingleCustomer) {
+    return `Pronto! Dei baixa em ${fruit.emoji} **${fruit.name}** (**"Em falta"**, R$ 0,00) **somente no pedido de ${names}** — os pedidos dos outros clientes e o Cardápio Online continuam normais.${paidNotice}\n\nAbaixo já está o botão para avisar no WhatsApp!`;
+  }
+
   return `Feito! ${fruit.emoji} **${fruit.name}** foi marcada como **"Em falta"** (R$ 0,00, sem apagar do pedido) para **${affectedCount} ${
     affectedCount === 1 ? "cliente" : "clientes"
-  }** (${names}) e já foi ocultada do Cardápio Online.\n\nAbaixo já deixei o botão pronto para avisar cada cliente no WhatsApp!`;
+  }** (${names}) e já foi ocultada do Cardápio Online.${paidNotice}\n\nAbaixo já deixei o botão pronto para avisar cada cliente no WhatsApp!`;
 }
 
 export async function undoBibiAction(
@@ -1175,6 +1422,38 @@ export async function undoBibiAction(
       const before = draft.orders.length;
       draft.orders = draft.orders.filter((o) => o.id !== entityId);
       removed = draft.orders.length < before;
+    } else if (actionType === "fruit_out_of_stock") {
+      if (entityId.startsWith("oos_orders:")) {
+        const [, fairId, fruitId, ordersCsv] = entityId.split(":");
+        const ids = new Set((ordersCsv || "").split(",").filter(Boolean));
+        for (const order of draft.orders) {
+          if (order.fairId === fairId && ids.has(order.id)) {
+            for (const item of order.items) {
+              if (item.fruitId === fruitId && item.outOfStock) {
+                item.outOfStock = false;
+                removed = true;
+              }
+            }
+          }
+        }
+      } else if (entityId.startsWith("oos_all:")) {
+        const [, fairId, fruitId] = entityId.split(":");
+        const f = draft.fruits.find((x) => x.id === fruitId);
+        if (f) {
+          f.availableInCatalog = true;
+          removed = true;
+        }
+        for (const order of draft.orders) {
+          if (order.fairId === fairId) {
+            for (const item of order.items) {
+              if (item.fruitId === fruitId && item.outOfStock) {
+                item.outOfStock = false;
+                removed = true;
+              }
+            }
+          }
+        }
+      }
     }
     if (removed) {
       penalizeUndoneLearning(draft, entityId);
@@ -1420,11 +1699,16 @@ const GEMINI_TOOLS = [
       {
         name: "mark_fruit_out_of_stock",
         description:
-          "Marca uma fruta como 'Em falta' quando o comprador não encontrou na Ceasa (ex: 'não tinha murici', 'faltou acerola na ceasa', 'sem caqui hoje'). Mantém o item no pedido sem cobrar (R$ 0), oculta do Cardápio Online e gera aviso para WhatsApp dos clientes.",
+          "Marca uma fruta como 'Em falta' (baixa por falta na Ceasa). Se o usuário mencionar um cliente específico (ex: 'não consegui comprar a banana prata do Vitor Davi', 'dá baixa no morango da Maria'), preencha customerName para dar baixa SOMENTE no pedido daquele cliente sem ocultar do cardápio geral. Se faltou geral na Ceasa ('não tinha murici hoje'), deixe customerName vazio.",
         parameters: {
           type: "OBJECT",
           properties: {
             fruitName: { type: "STRING" },
+            customerName: {
+              type: "STRING",
+              description:
+                "Nome do cliente específico caso a falta seja apenas para o pedido dele (ex: 'Vitor Davi'). Deixe vazio se faltou geral na Ceasa.",
+            },
           },
         },
       },
@@ -2020,9 +2304,9 @@ async function runNativeAssistant(
     }
   }
 
-  // 4b. Out of stock at Ceasa ("não tinha murici", "faltou murici na ceasa", "não achei acerola", "murici em falta")
+  // 4b. Out of stock at Ceasa — general OR for a specific customer ("não consegui comprar a banana prata do Vitor Davi", "dá baixa na banana do davi", "faltou murici")
   if (
-    /\b(nao\s+tinha|nao\s+achei|nao\s+encontrei|faltou|em\s+falta|acabou\s+o|acabou\s+a|sem\s+[a-z]+(\s+hoje|\s+na\s+ceasa)?)\b/.test(
+    /\b(nao\s+tinha|nao\s+achei|nao\s+encontrei|nao\s+consegui\s+(?:comprar|pegar|achar|encontrar|trazer)|nao\s+deu\s+(?:pra|para)\s+(?:comprar|pegar|achar|encontrar|trazer)|nao\s+comprei|ficou\s+faltando|faltou|em\s+falta|acabou\s+o|acabou\s+a|da\s+baixa|dar\s+baixa|baixa\s+na|baixa\s+no|tira\s+(?:a|o)|retira\s+(?:a|o)|sem\s+[a-z]+(?:\s+hoje|\s+na\s+ceasa|\s+pro|\s+pra|\s+do|\s+da)?)\b/.test(
       norm
     ) &&
     !norm.includes("o que falta") &&
@@ -2130,7 +2414,9 @@ async function runNativeAssistant(
   }
 
   // 8b. Machine Learning Classifier Routing for user-taught / colloquial expressions!
-  const hasExplicitBuyVerb = /\b(comprei|peguei|arrematei)\b/.test(norm);
+  const hasExplicitBuyVerb =
+    /\b(comprei|peguei|arrematei)\b/.test(norm) &&
+    !/\bnao\s+(?:consegui\s+)?(?:comprei|comprar|peguei|pegar)\b/.test(norm);
   if (
     !hasExplicitBuyVerb &&
     (mlPred.confidence >= 0.52 || Boolean(mlPred.matchedPersonalExample))
