@@ -154,6 +154,7 @@ export interface OrderItem {
   customUnitCost?: number | null; // Optional manual override for CUSTO/KG on this line (like Excel Pessoal!)
   unitPrice: number | null; // VENDA/KG or VENDA/UN
   separated: boolean;
+  outOfStock?: boolean;
   itemNotes: string;
 }
 
@@ -285,6 +286,7 @@ export const orderItemInputSchema = z.object({
   customUnitCost: z.number().nonnegative().nullable().optional(),
   unitPrice: z.number().nonnegative().nullable().optional(),
   separated: z.boolean().optional(),
+  outOfStock: z.boolean().optional(),
   itemNotes: z.string().optional().default(""),
 });
 
@@ -336,15 +338,17 @@ export const publicOrderInputSchema = z.object({
  *   Once weighed on the scale (`actualQty !== null`, e.g. 2.20 kg for 4 mangoes), billing quantity IS `actualQty` (2.20 kg)!
  */
 export function isPendingScaleWeight(
-  item: Pick<OrderItem, "unit" | "orderUnit" | "actualQty">
+  item: Pick<OrderItem, "unit" | "orderUnit" | "actualQty" | "outOfStock">
 ): boolean {
+  if (item.outOfStock) return false;
   const reqUnit = item.orderUnit || item.unit;
   return item.unit === "kg" && reqUnit !== "kg" && (item.actualQty === null || item.actualQty === undefined);
 }
 
 export function getEffectiveItemQty(
-  item: Pick<OrderItem, "unit" | "orderUnit" | "orderedQty" | "actualQty">
+  item: Pick<OrderItem, "unit" | "orderUnit" | "orderedQty" | "actualQty" | "outOfStock">
 ): number {
+  if (item.outOfStock) return 0;
   if (item.actualQty !== null && item.actualQty !== undefined) {
     return item.actualQty;
   }
@@ -365,6 +369,7 @@ export function computeOrderTotals(
   let hasMissingCosts = false;
 
   for (const item of order.items) {
+    if (item.outOfStock) continue;
     if (isPendingScaleWeight(item)) {
       hasPendingWeights = true;
     }

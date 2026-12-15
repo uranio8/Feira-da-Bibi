@@ -30,6 +30,7 @@ import {
   compressImageToDataUrl,
   formatCurrency,
   formatQty,
+  openWhatsAppChat,
 } from "@/lib/api";
 
 interface BibiAiChatTabProps {
@@ -685,6 +686,62 @@ export function BibiAiChatTab({
                                   Vender a{" "}
                                   {formatCurrency(act.suggestedSalePrice)}
                                 </button>
+                              </div>
+                            )}
+
+                          {/* WhatsApp notification buttons for "Em falta na Ceasa" */}
+                          {!act.undone &&
+                            act.type === "fruit_out_of_stock" &&
+                            act.affectedCustomers &&
+                            act.affectedCustomers.length > 0 && (
+                              <div className="mt-2 pt-2 border-t border-emerald-200/70 space-y-1.5">
+                                <p className="text-[11px] font-extrabold text-slate-800">
+                                  📲 Avisar clientes afetados (mensagem pronta):
+                                </p>
+                                {act.affectedCustomers.map((cust) => (
+                                  <div
+                                    key={cust.orderId}
+                                    className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-lg border border-slate-200 px-2.5 py-1.5"
+                                  >
+                                    <span className="font-bold text-slate-800 text-[11px]">
+                                      {cust.customerName}
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        onClick={() => {
+                                          navigator.clipboard.writeText(
+                                            cust.whatsappText
+                                          );
+                                          notify(
+                                            `Aviso de ${cust.customerName} copiado!`
+                                          );
+                                        }}
+                                        className="px-2 py-1 rounded-md border border-slate-200 text-[10px] font-bold text-slate-700 hover:bg-slate-50"
+                                      >
+                                        Copiar
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          const opened = openWhatsAppChat(
+                                            cust.customerPhone,
+                                            cust.whatsappText
+                                          );
+                                          if (!opened) {
+                                            navigator.clipboard.writeText(
+                                              cust.whatsappText
+                                            );
+                                            notify(
+                                              "Cliente sem telefone com DDD — mensagem copiada!"
+                                            );
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                                      >
+                                        Enviar WhatsApp
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
                               </div>
                             )}
                         </div>

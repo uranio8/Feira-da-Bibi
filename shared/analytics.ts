@@ -219,7 +219,7 @@ export function computeFairAnalytics(
       let orderedCutPacks = 0;
       for (const order of activeOrders) {
         for (const item of order.items) {
-          if (item.fruitId === fruit.id) {
+          if (item.fruitId === fruit.id && !item.outOfStock) {
             orderedCutPacks += getEffectiveItemQty(item) || item.orderedQty;
           }
         }
@@ -260,7 +260,7 @@ export function computeFairAnalytics(
       for (const order of activeOrders) {
         let inThisOrder = false;
         for (const item of order.items) {
-          if (item.fruitId === fruit.id) {
+          if (item.fruitId === fruit.id && !item.outOfStock) {
             inThisOrder = true;
             const reqUnit = item.orderUnit || item.unit;
             if (reqUnit === "kg") {

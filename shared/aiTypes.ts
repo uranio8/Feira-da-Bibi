@@ -8,7 +8,15 @@ export type AiActionType =
   | "prep_created"
   | "price_updated"
   | "order_created"
+  | "fruit_out_of_stock"
   | "undone";
+
+export interface AiAffectedCustomer {
+  orderId: string;
+  customerName: string;
+  customerPhone: string;
+  whatsappText: string;
+}
 
 export interface AiExecutedAction {
   id: string; // entity id (batchId, expenseId, wasteId, prepId, fruitId, orderId)
@@ -25,6 +33,7 @@ export interface AiExecutedAction {
   currentSalePrice?: number | null;
   suggestedSalePrice?: number | null;
   targetMarginPercent?: number;
+  affectedCustomers?: AiAffectedCustomer[];
   canUndo?: boolean;
   undone?: boolean;
 }

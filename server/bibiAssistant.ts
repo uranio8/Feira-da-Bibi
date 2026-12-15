@@ -17,6 +17,7 @@ import {
 } from "../shared/schema.js";
 import { computeFairAnalytics } from "../shared/analytics.js";
 import {
+  AiAffectedCustomer,
   AiChatHistoryTurn,
   AiChatRequest,
   AiChatResponse,
@@ -984,6 +985,103 @@ async function toolRegisterOrder(
   return `Pedido criado para 🛍️ ${createdOrder.customerName}: ${summaryItems}.${warn}`;
 }
 
+export async function markFruitOutOfStockInState(
+  fruitId: string,
+  fairId: string,
+  hideFromCatalog = true
+): Promise<{
+  fruit: FruitItem;
+  affectedCustomers: AiAffectedCustomer[];
+  hiddenFromCatalog: boolean;
+}> {
+  let updatedFruit!: FruitItem;
+  const affectedCustomers: AiAffectedCustomer[] = [];
+
+  await storage.update((draft) => {
+    const fruit = draft.fruits.find((f) => f.id === fruitId);
+    if (!fruit) throw new Error("Fruta não encontrada.");
+    if (hideFromCatalog) {
+      fruit.availableInCatalog = false;
+    }
+    updatedFruit = { ...fruit };
+
+    for (const order of draft.orders) {
+      if (order.fairId !== fairId || order.status === "cancelled") continue;
+      let touched = false;
+      for (const item of order.items) {
+        if (item.fruitId === fruit.id && !item.outOfStock) {
+          item.outOfStock = true;
+          touched = true;
+        }
+      }
+      if (touched) {
+        const firstName = order.customerName.trim().split(/\s+/)[0] || "cliente";
+        const whatsappText = `Olá ${firstName}! 😊 Passando pra avisar que hoje na Ceasa não conseguimos encontrar *${fruit.name}* disponível/em boa qualidade, então colocamos esse item como *Em falta* (não será cobrado no seu pedido). Se quiser substituir por outra fruta, é só me responder por aqui! 🍓`;
+        affectedCustomers.push({
+          orderId: order.id,
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          whatsappText,
+        });
+      }
+    }
+  });
+
+  return {
+    fruit: updatedFruit,
+    affectedCustomers,
+    hiddenFromCatalog: hideFromCatalog,
+  };
+}
+
+async function toolMarkFruitOutOfStock(
+  env: ToolExecEnv,
+  args: { fruitName?: string }
+): Promise<string> {
+  const state = storage.getState();
+  let fruit = args.fruitName
+    ? findBestFruitMatch(args.fruitName, state.fruits)
+    : null;
+  if (!fruit && env.context.lastFruitId) {
+    fruit = state.fruits.find((f) => f.id === env.context.lastFruitId) || null;
+  }
+  if (!fruit) {
+    return "Qual fruta faltou na Ceasa? (ex: 'não tinha murici na ceasa').";
+  }
+
+  const res = await markFruitOutOfStockInState(fruit.id, env.fairId, true);
+
+  env.context.lastFruitId = fruit.id;
+  env.context.lastFruitName = fruit.name;
+
+  const affectedCount = res.affectedCustomers.length;
+  env.actions.push({
+    id: fruit.id,
+    type: "fruit_out_of_stock",
+    title: `Em falta: ${fruit.name}`,
+    subtitle:
+      affectedCount > 0
+        ? `Marcado como "Em falta" em ${affectedCount} ${
+            affectedCount === 1 ? "pedido" : "pedidos"
+          } (não cobrado) e ocultado do Cardápio Online`
+        : `Ocultado do Cardápio Online (nenhum pedido aberto tinha essa fruta)`,
+    emoji: "🚫",
+    fruitId: fruit.id,
+    fruitName: fruit.name,
+    affectedCustomers: res.affectedCustomers,
+    canUndo: false,
+  });
+
+  if (affectedCount === 0) {
+    return `Pronto! ${fruit.emoji} **${fruit.name}** foi ocultada do Cardápio Online para ninguém pedir hoje. Nenhum cliente tinha pedido ela ainda.`;
+  }
+
+  const names = res.affectedCustomers.map((c) => c.customerName).join(", ");
+  return `Feito! ${fruit.emoji} **${fruit.name}** foi marcada como **"Em falta"** (R$ 0,00, sem apagar do pedido) para **${affectedCount} ${
+    affectedCount === 1 ? "cliente" : "clientes"
+  }** (${names}) e já foi ocultada do Cardápio Online.\n\nAbaixo já deixei o botão pronto para avisar cada cliente no WhatsApp!`;
+}
+
 export async function undoBibiAction(
   actionType: AiExecutedAction["type"],
   entityId: string
@@ -1252,6 +1350,17 @@ const GEMINI_TOOLS = [
         },
       },
       {
+        name: "mark_fruit_out_of_stock",
+        description:
+          "Marca uma fruta como 'Em falta' quando o comprador não encontrou na Ceasa (ex: 'não tinha murici', 'faltou acerola na ceasa', 'sem caqui hoje'). Mantém o item no pedido sem cobrar (R$ 0), oculta do Cardápio Online e gera aviso para WhatsApp dos clientes.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            fruitName: { type: "STRING" },
+          },
+        },
+      },
+      {
         name: "undo_last_action",
         description:
           "Desfaz/apaga o último lançamento feito pelo assistente quando o usuário pede 'desfaz', 'apaga esse último', 'cancele'.",
@@ -1422,6 +1531,8 @@ REGRAS OBRIGATÓRIAS:
           toolResult = await toolRegisterPrepCut(env, args);
         } else if (name === "register_order") {
           toolResult = await toolRegisterOrder(env, args);
+        } else if (name === "mark_fruit_out_of_stock") {
+          toolResult = await toolMarkFruitOutOfStock(env, args);
         } else if (name === "undo_last_action") {
           if (env.context.lastActionType && env.context.lastActionEntityId) {
             const res = await undoBibiAction(
@@ -1719,6 +1830,22 @@ async function runNativeAssistant(
       env.context.lastFruitId = q.matchedFruit.id;
       env.context.lastFruitName = q.matchedFruit.name;
       return q.text;
+    }
+  }
+
+  // 4b. Out of stock at Ceasa ("não tinha murici", "faltou murici na ceasa", "não achei acerola", "murici em falta")
+  if (
+    /\b(nao\s+tinha|nao\s+achei|nao\s+encontrei|faltou|em\s+falta|acabou\s+o|acabou\s+a|sem\s+[a-z]+(\s+hoje|\s+na\s+ceasa)?)\b/.test(
+      norm
+    ) &&
+    !norm.includes("o que falta") &&
+    !norm.includes("falta comprar")
+  ) {
+    const matched = findBestFruitMatch(rawMsg, state.fruits);
+    if (matched || env.context.lastFruitId) {
+      return await toolMarkFruitOutOfStock(env, {
+        fruitName: matched ? matched.name : undefined,
+      });
     }
   }
 

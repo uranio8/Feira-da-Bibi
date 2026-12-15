@@ -16,6 +16,7 @@ import {
   Search,
   Scissors,
   X,
+  Ban,
 } from "lucide-react";
 import {
   AdminStateResponse,
@@ -25,6 +26,7 @@ import {
   formatCurrency,
   formatQty,
   formatWeightKg,
+  openWhatsAppChat,
   parseDecimalInput,
 } from "@/lib/api";
 import {
@@ -180,6 +182,20 @@ export function PurchasesStockTab({
     selectedFruit,
     state.settings.defaultMarginPercent,
   ]);
+
+  const [outOfStockModal, setOutOfStockModal] = useState<{
+    fruitName: string;
+    fruitEmoji: string;
+    affectedCustomers: Array<{
+      orderId: string;
+      customerName: string;
+      customerPhone: string;
+      whatsappText: string;
+    }>;
+  } | null>(null);
+  const [markingOutOfStockId, setMarkingOutOfStockId] = useState<string | null>(
+    null
+  );
 
   const fairBatches = useMemo(
     () => state.batches.filter((b) => b.fairId === activeFair.id),
@@ -507,6 +523,48 @@ export function PurchasesStockTab({
       await onRefresh();
     } catch (e: any) {
       notify(e.message, "error");
+    }
+  };
+
+  const handleMarkOutOfStock = async (
+    fruitId: string,
+    fruitName: string,
+    fruitEmoji: string
+  ) => {
+    if (
+      !window.confirm(
+        `Não achou ${fruitName} na Ceasa?\n\nIsso vai:\n1) Marcar como "Em falta" nos pedidos abertos (R$ 0, sem apagar do pedido)\n2) Ocultar ${fruitName} do Cardápio Online\n3) Preparar a mensagem de aviso no WhatsApp.`
+      )
+    ) {
+      return;
+    }
+    setMarkingOutOfStockId(fruitId);
+    try {
+      const res = await apiRequest<{
+        affectedCustomers: Array<{
+          orderId: string;
+          customerName: string;
+          customerPhone: string;
+          whatsappText: string;
+        }>;
+      }>(`/api/admin/fruits/${fruitId}/out-of-stock`, {
+        method: "POST",
+        body: JSON.stringify({
+          fairId: activeFair.id,
+          hideFromCatalog: true,
+        }),
+      });
+      await onRefresh();
+      setOutOfStockModal({
+        fruitName,
+        fruitEmoji,
+        affectedCustomers: res.affectedCustomers || [],
+      });
+      notify(`${fruitName} marcada como "Em falta" e ocultada do Cardápio Online!`);
+    } catch (e: any) {
+      notify(e?.message || "Erro ao marcar falta.", "error");
+    } finally {
+      setMarkingOutOfStockId(null);
     }
   };
 
@@ -1643,13 +1701,13 @@ export function PurchasesStockTab({
                       {s.orderedUnits > 0 ? s.orderedUnits : ""}
                     </div>
 
-                    <div className="col-span-2 bg-white flex items-center justify-center p-1.5">
+                    <div className="col-span-2 bg-white flex items-center justify-center gap-1 p-1">
                       <button
                         type="button"
                         onClick={() =>
                           handleToggleShoppingOk(s.fruit.id, s.shoppingCheckedOk)
                         }
-                        className={`w-full h-8 rounded-lg text-xs font-extrabold transition ${
+                        className={`flex-1 h-8 rounded-lg text-xs font-extrabold transition ${
                           s.shoppingCheckedOk
                             ? "bg-brand-emerald text-white shadow-2xs"
                             : hasDemand
@@ -1658,6 +1716,21 @@ export function PurchasesStockTab({
                         }`}
                       >
                         {s.shoppingCheckedOk ? "ok ✓" : "ok"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={markingOutOfStockId === s.fruit.id}
+                        onClick={() =>
+                          handleMarkOutOfStock(
+                            s.fruit.id,
+                            s.fruit.name,
+                            s.fruit.emoji
+                          )
+                        }
+                        title="Faltou na Ceasa: marcar 'Em falta' nos pedidos e ocultar do Cardápio"
+                        className="h-8 px-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-extrabold flex items-center justify-center shrink-0 transition"
+                      >
+                        <Ban size={12} />
                       </button>
                     </div>
                   </div>
@@ -2292,6 +2365,88 @@ export function PurchasesStockTab({
                 Criar e Usar na Compra
               </button>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Resultado: Faltou na Ceasa */}
+      {outOfStockModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-slate-900">
+                  🚫 {outOfStockModal.fruitEmoji} {outOfStockModal.fruitName} — Em falta
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Fruta ocultada do Cardápio Online e marcada como{" "}
+                  <strong>"Em falta"</strong> (não cobrada) nos pedidos.
+                </p>
+              </div>
+              <button
+                onClick={() => setOutOfStockModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {outOfStockModal.affectedCustomers.length === 0 ? (
+              <p className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-600">
+                Nenhum cliente tinha pedido essa fruta nesta feira. Ela já está
+                oculta no cardápio para novos pedidos.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                <p className="text-xs font-extrabold text-slate-800">
+                  📲 Avisar clientes afetados ({outOfStockModal.affectedCustomers.length}):
+                </p>
+                {outOfStockModal.affectedCustomers.map((c) => (
+                  <div
+                    key={c.orderId}
+                    className="rounded-xl border border-slate-200 p-2.5 flex items-center justify-between gap-2 bg-slate-50/70"
+                  >
+                    <span className="text-xs font-bold text-slate-900 truncate">
+                      {c.customerName}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(c.whatsappText);
+                          notify(`Mensagem para ${c.customerName} copiada!`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        Copiar
+                      </button>
+                      <button
+                        onClick={() => {
+                          const opened = openWhatsAppChat(
+                            c.customerPhone,
+                            c.whatsappText
+                          );
+                          if (!opened) {
+                            navigator.clipboard.writeText(c.whatsappText);
+                            notify(
+                              "Cliente sem telefone com DDD — mensagem copiada!"
+                            );
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold"
+                      >
+                        WhatsApp
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              onClick={() => setOutOfStockModal(null)}
+              className="w-full h-10 rounded-xl bg-slate-900 text-white text-xs font-extrabold"
+            >
+              Fechar
+            </button>
           </div>
         </div>
       )}

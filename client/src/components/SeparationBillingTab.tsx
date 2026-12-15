@@ -432,8 +432,13 @@ export function SeparationBillingTab({
                                     <Square size={17} className="text-slate-400" />
                                   )}
                                 </button>
-                                <span>
+                                <span className={item.outOfStock ? "line-through opacity-60" : ""}>
                                   {item.emoji} {item.fruitName}
+                                  {item.outOfStock && (
+                                    <span className="ml-1.5 inline-block text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 no-underline">
+                                      Em falta (R$ 0)
+                                    </span>
+                                  )}
                                   {item.itemNotes ? (
                                     <span className="block text-[10px] font-normal text-slate-500">
                                       {item.itemNotes}

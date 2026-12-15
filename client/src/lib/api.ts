@@ -202,6 +202,12 @@ export function buildCustomerBillWhatsApp(
   lines.push("");
 
   for (const item of order.items) {
+    if (item.outOfStock) {
+      lines.push(
+        `• 🚫 ~${item.emoji} ${item.fruitName}~: *Em falta na Ceasa (não cobrado)*`
+      );
+      continue;
+    }
     const reqUnit = item.orderUnit || item.unit;
     const pendingScale = isPendingScaleWeight(item);
     const qty = getEffectiveItemQty(item);

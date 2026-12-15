@@ -25,6 +25,7 @@ import { computeFairAnalytics } from "../shared/analytics.js";
 import {
   getActiveGeminiKey,
   handleBibiAssistantChat,
+  markFruitOutOfStockInState,
   undoBibiAction,
 } from "./bibiAssistant.js";
 
@@ -783,6 +784,23 @@ export function registerRoutes(app: Express) {
     res.json({ ok: true });
   });
 
+  app.post("/api/admin/fruits/:id/out-of-stock", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { fairId, hideFromCatalog } = req.body || {};
+    const state = storage.getState();
+    const targetFairId = fairId || state.activeFairId;
+    try {
+      const result = await markFruitOutOfStockInState(
+        id,
+        targetFairId,
+        hideFromCatalog !== false
+      );
+      res.json(result);
+    } catch (err: any) {
+      res.status(404).json({ message: err?.message || "Fruta não encontrada." });
+    }
+  });
+
   // --- PREP CONVERSIONS (CORTAR FRUTA JÁ COMPRADA -> PACOTES CORTADOS) ---
   app.post("/api/admin/preps", requireAdmin, async (req, res) => {
     const parsed = prepConversionInputSchema.safeParse(req.body);
@@ -1216,6 +1234,7 @@ export function registerRoutes(app: Express) {
                 ? null
                 : roundCurrency(Number(raw.unitPrice)),
             separated: Boolean(raw.separated),
+            outOfStock: Boolean(raw.outOfStock),
             itemNotes: String(raw.itemNotes || ""),
           };
         });
