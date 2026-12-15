@@ -64,9 +64,10 @@ export interface AppSettings {
   catalogBannerNote: string;
   showDefaultFlyerInCatalog?: boolean;
   adminPin: string;
+  geminiApiKey?: string;
 }
 
-export type PublicSettings = Omit<AppSettings, "adminPin">;
+export type PublicSettings = Omit<AppSettings, "adminPin" | "geminiApiKey">;
 
 export interface FruitItem {
   id: string;

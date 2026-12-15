@@ -22,6 +22,11 @@ import {
   WasteRecord,
 } from "../shared/schema.js";
 import { computeFairAnalytics } from "../shared/analytics.js";
+import {
+  getActiveGeminiKey,
+  handleBibiAssistantChat,
+  undoBibiAction,
+} from "./bibiAssistant.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
@@ -58,7 +63,7 @@ function getActivePin(): string {
 }
 
 function toPublicSettings(): PublicSettings {
-  const { adminPin: _pin, ...rest } = storage.getState().settings;
+  const { adminPin: _pin, geminiApiKey: _aiKey, ...rest } = storage.getState().settings;
   return rest;
 }
 
@@ -359,11 +364,16 @@ export function registerRoutes(app: Express) {
   // --- PROTECTED ADMIN API ---
   app.get("/api/admin/state", requireAdmin, (_req, res) => {
     const state = storage.getState();
+    const geminiInfo = getActiveGeminiKey(state);
     res.json({
       ...state,
       settings: toPublicSettings(),
       usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
       ephemeralStorageWarning: storage.isEphemeralServerlessStorage(),
+      aiConfig: {
+        hasGeminiKey: Boolean(geminiInfo.key),
+        source: geminiInfo.source,
+      },
     });
   });
 
@@ -408,6 +418,9 @@ export function registerRoutes(app: Express) {
       if (typeof body.newPin === "string" && body.newPin.trim().length >= 4) {
         draft.settings.adminPin = body.newPin.trim();
         newToken = createToken(getActivePin());
+      }
+      if (typeof body.geminiApiKey === "string") {
+        draft.settings.geminiApiKey = body.geminiApiKey.trim();
       }
     });
 
@@ -1337,10 +1350,32 @@ export function registerRoutes(app: Express) {
     res.json({ ok: true });
   });
 
+  // --- BIBI IA (CONVERSATIONAL ASSISTANT FOR CEASA & FINANCIALS) ---
+  app.post("/api/admin/ai/chat", requireAdmin, async (req, res) => {
+    try {
+      const result = await handleBibiAssistantChat(req.body || {});
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({
+        message: err?.message || "Erro ao processar mensagem na Bibi IA.",
+      });
+    }
+  });
+
+  app.post("/api/admin/ai/undo", requireAdmin, async (req, res) => {
+    const { type, id } = req.body || {};
+    if (!type || !id) {
+      res.status(400).json({ message: "Informe o tipo e o ID do lançamento." });
+      return;
+    }
+    const out = await undoBibiAction(type, id);
+    res.json(out);
+  });
+
   // --- BACKUP & RESTORE ---
   app.get("/api/admin/backup", requireAdmin, (_req, res) => {
     const state = storage.getState();
-    const { adminPin: _pin, ...safeSettings } = state.settings;
+    const { adminPin: _pin, geminiApiKey: _aiKey, ...safeSettings } = state.settings;
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="backup-feira-da-bibi-${new Date().toISOString().slice(0, 10)}.json"`
@@ -1355,9 +1390,14 @@ export function registerRoutes(app: Express) {
       return;
     }
     const currentPin = storage.getState().settings.adminPin;
+    const currentGeminiKey = storage.getState().settings.geminiApiKey;
     await storage.replaceState({
       ...body,
-      settings: { ...(body.settings || {}), adminPin: currentPin },
+      settings: {
+        ...(body.settings || {}),
+        adminPin: currentPin,
+        geminiApiKey: currentGeminiKey,
+      },
     });
     res.json({ ok: true });
   });

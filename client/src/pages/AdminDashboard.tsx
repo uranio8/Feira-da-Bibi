@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   SlidersHorizontal,
   BarChart3,
+  Sparkles,
   Wifi,
   WifiOff,
   LogOut,
@@ -30,6 +31,7 @@ import { SeparationBillingTab } from "@/components/SeparationBillingTab";
 import { SpreadsheetExportTab } from "@/components/SpreadsheetExportTab";
 import { CatalogSettingsTab } from "@/components/CatalogSettingsTab";
 import { FinancialControlTab } from "@/components/FinancialControlTab";
+import { BibiAiChatTab } from "@/components/BibiAiChatTab";
 
 export function AdminDashboard() {
   const [authenticated, setAuthenticated] = useState<boolean>(!!getAuthToken());
@@ -180,6 +182,13 @@ export function AdminDashboard() {
       badge: 0,
     },
     {
+      id: "ai",
+      label: "Bibi IA",
+      shortLabel: "Bibi IA",
+      icon: Sparkles,
+      badge: 0,
+    },
+    {
       id: "analytics",
       label: "Desempenho",
       shortLabel: "Desempenho",
@@ -263,6 +272,20 @@ export function AdminDashboard() {
               <ExternalLink size={13} />
               <span className="hidden sm:inline">Cardápio</span>
             </a>
+
+            {/* Mobile Bibi IA button */}
+            <button
+              onClick={() => handleNavigate("ai")}
+              className={`md:hidden h-8 px-2 rounded-xl border text-xs font-extrabold flex items-center gap-1 transition ${
+                activeTab === "ai"
+                  ? "bg-brand-leaf text-white border-brand-leaf"
+                  : "bg-emerald-50 border-emerald-200 text-brand-leaf hover:bg-emerald-100"
+              }`}
+              title="Bibi IA — Lançar Compras Conversando"
+            >
+              <Sparkles size={14} />
+              <span>IA</span>
+            </button>
 
             {/* Mobile Desempenho button */}
             <button
@@ -451,6 +474,16 @@ export function AdminDashboard() {
             fruitSummaries={fruitSummaries}
             onRefresh={fetchState}
             onNavigateTab={handleNavigate}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === "ai" && (
+          <BibiAiChatTab
+            state={state}
+            activeFair={activeFair}
+            fruitSummaries={fruitSummaries}
+            onRefresh={fetchState}
             notify={notify}
           />
         )}

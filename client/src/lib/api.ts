@@ -29,6 +29,10 @@ export interface AdminStateResponse extends Omit<DatabaseState, "settings"> {
   settings: PublicSettings;
   usingDefaultPin: boolean;
   ephemeralStorageWarning?: boolean;
+  aiConfig?: {
+    hasGeminiKey: boolean;
+    source: "env" | "settings" | "none";
+  };
 }
 
 export async function apiRequest<T = any>(
