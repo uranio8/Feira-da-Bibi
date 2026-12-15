@@ -28,6 +28,11 @@ import {
   markFruitOutOfStockInState,
   undoBibiAction,
 } from "./bibiAssistant.js";
+import {
+  applyExplicitTeaching,
+  ensureAiLearning,
+  recordLearnedInteraction,
+} from "./bibiLearning.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
@@ -1389,6 +1394,65 @@ export function registerRoutes(app: Express) {
     }
     const out = await undoBibiAction(type, id);
     res.json(out);
+  });
+
+  app.post("/api/admin/ai/teach", requireAdmin, async (req, res) => {
+    const body = req.body || {};
+    let result!: { summary: string };
+    await storage.update((draft) => {
+      result = applyExplicitTeaching(draft, body);
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  app.post("/api/admin/ai/feedback", requireAdmin, async (req, res) => {
+    const { phrase, intent, fruitId, positive } = req.body || {};
+    await storage.update((draft) => {
+      const learning = ensureAiLearning(draft);
+      if (positive) {
+        learning.stats.positiveFeedbackCount += 1;
+        if (typeof phrase === "string" && phrase.trim() && intent) {
+          recordLearnedInteraction(draft, {
+            text: phrase.trim(),
+            intent,
+            fruitId: fruitId || null,
+            weight: 1.5,
+          });
+        }
+      }
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/ai/learning/alias", requireAdmin, async (req, res) => {
+    const { alias } = req.body || {};
+    await storage.update((draft) => {
+      const learning = ensureAiLearning(draft);
+      learning.fruitAliases = learning.fruitAliases.filter(
+        (a) => a.alias !== alias
+      );
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/ai/learning/example/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      const learning = ensureAiLearning(draft);
+      learning.trainingExamples = learning.trainingExamples.filter(
+        (e) => e.id !== id
+      );
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/ai/learning/note", requireAdmin, async (req, res) => {
+    const { note } = req.body || {};
+    await storage.update((draft) => {
+      const learning = ensureAiLearning(draft);
+      learning.customNotes = learning.customNotes.filter((n) => n !== note);
+    });
+    res.json({ ok: true });
   });
 
   // --- BACKUP & RESTORE ---

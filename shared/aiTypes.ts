@@ -1,4 +1,4 @@
-import { SaleUnit } from "./schema";
+import { ExtraExpense, LearnedIntent, SaleUnit } from "./schema";
 
 export type AiActionType =
   | "purchase_created"
@@ -9,6 +9,7 @@ export type AiActionType =
   | "price_updated"
   | "order_created"
   | "fruit_out_of_stock"
+  | "learned_rule"
   | "undone";
 
 export interface AiAffectedCustomer {
@@ -62,8 +63,19 @@ export interface AiChatRequest {
 
 export interface AiChatResponse {
   reply: string;
-  engine: "gemini" | "native";
+  engine: "gemini" | "native" | "ml_hybrid";
+  mlConfidence?: number | null;
+  mlPredictedIntent?: LearnedIntent | null;
   actions: AiExecutedAction[];
   context: AiConversationContext;
   suggestions: string[];
+}
+
+export interface AiTeachRequest {
+  phrase: string;
+  intent?: LearnedIntent;
+  fruitId?: string | null;
+  alias?: string;
+  expenseCategory?: ExtraExpense["category"];
+  customNote?: string;
 }

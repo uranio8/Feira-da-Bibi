@@ -201,6 +201,53 @@ export interface ExtraExpense {
   createdAt: string;
 }
 
+export type LearnedIntent =
+  | "purchase"
+  | "expense"
+  | "waste"
+  | "prep"
+  | "out_of_stock"
+  | "query_shopping"
+  | "query_financial"
+  | "price_update"
+  | "undo";
+
+export interface LearnedFruitAlias {
+  alias: string; // normalized alias (e.g. "pratinha", "jerimum")
+  displayAlias: string; // original text
+  fruitId: string;
+  fruitName: string;
+  usesCount: number;
+  source: "explicit" | "auto";
+  createdAt: string;
+}
+
+export interface LearnedTrainingExample {
+  id: string;
+  text: string;
+  intent: LearnedIntent;
+  fruitId?: string | null;
+  expenseCategory?: ExtraExpense["category"] | null;
+  weight: number;
+  actionEntityId?: string | null;
+  createdAt: string;
+}
+
+export interface AiLearningStats {
+  totalInteractions: number;
+  confirmedActions: number;
+  undoneActions: number;
+  positiveFeedbackCount: number;
+  explicitTeachCount: number;
+}
+
+export interface AiLearningState {
+  fruitAliases: LearnedFruitAlias[];
+  trainingExamples: LearnedTrainingExample[];
+  customNotes: string[]; // custom style/preferences taught to Bibi IA
+  stats: AiLearningStats;
+}
+
 export interface DatabaseState {
   settings: AppSettings;
   activeFairId: string;
@@ -210,6 +257,7 @@ export interface DatabaseState {
   batches: PurchaseBatch[];
   prepConversions?: PrepConversion[];
   flyers?: FlyerMeta[];
+  aiLearning?: AiLearningState;
   orders: Order[];
   wastes: WasteRecord[];
   expenses: ExtraExpense[];

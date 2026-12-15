@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
+  Brain,
   Camera,
   Check,
   ExternalLink,
-  ImagePlus,
+  GraduationCap,
   KeyRound,
   Loader2,
   Mic,
@@ -13,10 +14,11 @@ import {
   Send,
   ShoppingCart,
   Sparkles,
+  ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
-import { FairCycle, SALE_UNIT_SHORT } from "@shared/schema";
+import { FairCycle, LearnedIntent, SALE_UNIT_SHORT } from "@shared/schema";
 import { FruitFairSummary } from "@shared/analytics";
 import {
   AiChatHistoryTurn,
@@ -46,21 +48,36 @@ interface ChatUiMessage {
   role: "user" | "assistant";
   text: string;
   imagePreview?: string | null;
-  engine?: "gemini" | "native";
+  engine?: "gemini" | "native" | "ml_hybrid";
+  mlPredictedIntent?: LearnedIntent | null;
+  userPromptForFeedback?: string;
+  feedbackGiven?: "up" | "taught";
   actions?: AiExecutedAction[];
   createdAt: string;
 }
+
+const INTENT_LABELS: Record<LearnedIntent, string> = {
+  purchase: "Compra na Ceasa",
+  expense: "Gasto Extra (Frete/Sacola/etc.)",
+  waste: "Quebra / Perda de Estoque",
+  prep: "Corte / Potes Cortados",
+  out_of_stock: "Faltou na Ceasa (Em falta)",
+  query_shopping: "Consultar O Que Falta Comprar",
+  query_financial: "Consultar Caixa e Lucro",
+  price_update: "Atualizar Preço de Venda",
+  undo: "Desfazer Último Lançamento",
+};
 
 const WELCOME_MESSAGE = (fairName: string): ChatUiMessage => ({
   id: "welcome",
   role: "assistant",
   text: [
-    `Olá! Sou a **Bibi IA**, sua assistente da **${fairName}**. Pode conversar comigo naturalmente (digitando ou no **microfone 🎙️**) que eu já calculo os custos e lanço tudo pra você:`,
+    `Olá! Sou a **Bibi IA**, sua assistente da **${fairName}** com **Aprendizado Contínuo 🧠**. Quanto mais conversamos, mais aprendo o jeito de vocês falarem:`,
     `• *"Comprei 4 bandejas de morango por 30 reais"*`,
     `• *"Paguei 52,50 e deu 15 kg de banana prata"*`,
-    `• *"Na verdade foi 48 reais"* ou *"Desfaz esse último"*`,
+    `• *"Não tinha murici na ceasa"* (marca Em falta + gera aviso pro WhatsApp)`,
+    `• *"Aprende que quando eu falar pratinha é banana prata"* (ensina gírias e apelidos!)`,
     `• *"Gastei 35 de gasolina"* ou *"Cortei 2kg de manga tommy e rendeu 3 potes"*`,
-    `• *"Pedido da Maria: 2kg de banana prata, 1 melancia"*`,
     `• *"O que falta comprar hoje?"*`,
   ].join("\n"),
   createdAt: new Date().toISOString(),
@@ -140,6 +157,12 @@ export function BibiAiChatTab({
   const [listening, setListening] = useState(false);
   const [autoSendVoice, setAutoSendVoice] = useState(true);
   const [showKeyConfig, setShowKeyConfig] = useState(false);
+  const [showBrainPanel, setShowBrainPanel] = useState(false);
+  const [teachAlias, setTeachAlias] = useState("");
+  const [teachFruitId, setTeachFruitId] = useState("");
+  const [teachPhrase, setTeachPhrase] = useState("");
+  const [teachIntent, setTeachIntent] = useState<LearnedIntent>("purchase");
+  const [savingTeach, setSavingTeach] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
@@ -241,6 +264,8 @@ export function BibiAiChatTab({
         role: "assistant",
         text: res.reply,
         engine: res.engine,
+        mlPredictedIntent: res.mlPredictedIntent || null,
+        userPromptForFeedback: textToSend || undefined,
         actions: res.actions,
         createdAt: new Date().toISOString(),
       };
@@ -436,7 +461,83 @@ export function BibiAiChatTab({
     setMessages(reset);
     setAiContext({});
     localStorage.removeItem(storageKey);
-    notify("Histórico da conversa limpo (os lançamentos feitos continuam salvos).");
+    notify("Histórico da conversa limpo (os lançamentos e o aprendizado continuam salvos).");
+  }
+
+  const aiLearning = state.aiLearning;
+  const totalMemories =
+    (aiLearning?.fruitAliases?.length || 0) +
+    (aiLearning?.trainingExamples?.length || 0) +
+    (aiLearning?.customNotes?.length || 0);
+  const confirmedCount = aiLearning?.stats?.confirmedActions || 0;
+  const undoneCount = aiLearning?.stats?.undoneActions || 0;
+  const accuracyPct =
+    confirmedCount + undoneCount > 0
+      ? Math.round((confirmedCount / (confirmedCount + undoneCount)) * 100)
+      : 100;
+
+  async function handlePositiveFeedback(msg: ChatUiMessage) {
+    if (msg.feedbackGiven) return;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, feedbackGiven: "up" } : m))
+    );
+    try {
+      await apiRequest("/api/admin/ai/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          phrase: msg.userPromptForFeedback || "",
+          intent: msg.mlPredictedIntent || undefined,
+          fruitId: msg.actions?.[0]?.fruitId || null,
+          positive: true,
+        }),
+      });
+      await onRefresh();
+      notify("🧠 Bibi IA reforçou esse padrão de mensagem na memória!");
+    } catch {}
+  }
+
+  async function handleSaveExplicitTeach() {
+    if (!teachAlias.trim() && !teachPhrase.trim()) {
+      notify("Preencha um apelido de fruta ou uma frase de exemplo.", "error");
+      return;
+    }
+    if (teachAlias.trim() && !teachFruitId) {
+      notify("Selecione a qual fruta pertence esse apelido.", "error");
+      return;
+    }
+    setSavingTeach(true);
+    try {
+      const res = await apiRequest<{ summary: string }>("/api/admin/ai/teach", {
+        method: "POST",
+        body: JSON.stringify({
+          alias: teachAlias.trim() || undefined,
+          fruitId: teachFruitId || null,
+          phrase: teachPhrase.trim() || "",
+          intent: teachPhrase.trim() ? teachIntent : undefined,
+        }),
+      });
+      setTeachAlias("");
+      setTeachPhrase("");
+      await onRefresh();
+      notify(res.summary.replace(/\*\*/g, ""));
+    } catch (err: any) {
+      notify(err?.message || "Erro ao ensinar Bibi IA.", "error");
+    } finally {
+      setSavingTeach(false);
+    }
+  }
+
+  async function handleDeleteAlias(alias: string) {
+    try {
+      await apiRequest("/api/admin/ai/learning/alias", {
+        method: "DELETE",
+        body: JSON.stringify({ alias }),
+      });
+      await onRefresh();
+      notify("Apelido removido da memória.");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao remover apelido.", "error");
+    }
   }
 
   return (
@@ -472,7 +573,18 @@ export function BibiAiChatTab({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+        <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto shrink-0">
+          <button
+            onClick={() => setShowBrainPanel((v) => !v)}
+            className={`h-8 px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition ${
+              showBrainPanel
+                ? "bg-brand-leaf text-white border-brand-leaf"
+                : "border-emerald-200 bg-emerald-50/80 text-brand-leaf hover:bg-emerald-100"
+            }`}
+          >
+            <Brain size={14} />
+            <span>Aprendizado ({totalMemories})</span>
+          </button>
           <button
             onClick={() => setShowKeyConfig((v) => !v)}
             className="h-8 px-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
@@ -490,6 +602,171 @@ export function BibiAiChatTab({
           </button>
         </div>
       </div>
+
+      {/* Machine Learning & Adaptive Memory Panel ("Cérebro da Bibi IA") */}
+      {showBrainPanel && (
+        <div className="bg-white border border-emerald-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <Brain size={18} className="text-brand-leaf" />
+                Cérebro & Aprendizado Contínuo da Bibi IA
+              </h3>
+              <p className="text-slate-500 mt-0.5">
+                A Bibi IA aprende automaticamente com cada lançamento confirmado,
+                detecta preços fora da sua média histórica e memoriza as gírias e
+                jeitos de falar de vocês.
+              </p>
+            </div>
+            <button
+              onClick={() => setShowBrainPanel(false)}
+              className="p-1 text-slate-400 hover:bg-slate-100 rounded-lg"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {/* Learning KPIs */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+              <span className="text-[11px] text-slate-500 block">
+                Frases Aprendidas
+              </span>
+              <strong className="font-mono text-lg font-extrabold text-slate-900">
+                {aiLearning?.trainingExamples?.length || 0}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+              <span className="text-[11px] text-slate-500 block">
+                Apelidos / Gírias
+              </span>
+              <strong className="font-mono text-lg font-extrabold text-brand-leaf">
+                {aiLearning?.fruitAliases?.length || 0}
+              </strong>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+              <span className="text-[11px] text-slate-500 block">
+                Taxa de Precisão
+              </span>
+              <strong className="font-mono text-lg font-extrabold text-emerald-700">
+                {accuracyPct}%
+              </strong>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+              <span className="text-[11px] text-slate-500 block">
+                Treinos Diretos / 👍
+              </span>
+              <strong className="font-mono text-lg font-extrabold text-slate-900">
+                {(aiLearning?.stats?.explicitTeachCount || 0) +
+                  (aiLearning?.stats?.positiveFeedbackCount || 0)}
+              </strong>
+            </div>
+          </div>
+
+          {/* Interactive Teaching Forms */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* Teach Fruit Alias */}
+            <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/50">
+              <div className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                <GraduationCap size={15} className="text-brand-leaf" />
+                1. Ensinar Apelido ou Abreviação de Fruta
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={teachAlias}
+                  onChange={(e) => setTeachAlias(e.target.value)}
+                  placeholder='Ex: "pratinha" ou "tommyzinha"'
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+                />
+                <select
+                  value={teachFruitId}
+                  onChange={(e) => setTeachFruitId(e.target.value)}
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                >
+                  <option value="">Qual fruta é?</option>
+                  {state.fruits
+                    .filter((f) => f.active !== false)
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.emoji} {f.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Dica: também dá pra ensinar conversando: *"aprende que pratinha é
+                banana prata"*.
+              </p>
+            </div>
+
+            {/* Teach Phrase Intent */}
+            <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/50">
+              <div className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                <Sparkles size={15} className="text-brand-leaf" />
+                2. Treinar Jeito de Falar (Classificador ML)
+              </div>
+              <input
+                type="text"
+                value={teachPhrase}
+                onChange={(e) => setTeachPhrase(e.target.value)}
+                placeholder='Ex: "dei 10 conto pro flanelinha" ou "murchou 2kg de goiaba"'
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+              />
+              <div className="flex items-center gap-2">
+                <select
+                  value={teachIntent}
+                  onChange={(e) =>
+                    setTeachIntent(e.target.value as LearnedIntent)
+                  }
+                  className="flex-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                >
+                  {(Object.keys(INTENT_LABELS) as LearnedIntent[]).map((k) => (
+                    <option key={k} value={k}>
+                      Significa: {INTENT_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  disabled={savingTeach}
+                  onClick={handleSaveExplicitTeach}
+                  className="px-4 py-2 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs shrink-0 disabled:opacity-50 transition"
+                >
+                  {savingTeach ? "Salvando..." : "Ensinar IA"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Active Learned Aliases */}
+          {aiLearning && aiLearning.fruitAliases.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-extrabold text-slate-700">
+                Apelidos memorizados:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {aiLearning.fruitAliases.map((al) => (
+                  <span
+                    key={al.alias}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-950 font-bold text-[11px]"
+                  >
+                    <span>
+                      "{al.displayAlias}" → {al.fruitName}
+                    </span>
+                    <button
+                      onClick={() => handleDeleteAlias(al.alias)}
+                      className="text-emerald-700 hover:text-rose-600"
+                      title="Remover apelido"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Optional Gemini Free API Key Drawer */}
       {showKeyConfig && (
@@ -746,6 +1023,49 @@ export function BibiAiChatTab({
                             )}
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {/* Subtle Continuous Learning Feedback Bar on Assistant Replies */}
+                  {!isUser && msg.id !== "welcome" && (
+                    <div className="mt-1 flex items-center gap-2 px-1 text-[10px] text-slate-400">
+                      {msg.engine === "ml_hybrid" && (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.2 rounded-md">
+                          <Brain size={10} /> Memória aplicada
+                        </span>
+                      )}
+                      <button
+                        onClick={() => handlePositiveFeedback(msg)}
+                        disabled={Boolean(msg.feedbackGiven)}
+                        className={`inline-flex items-center gap-1 hover:text-brand-leaf transition ${
+                          msg.feedbackGiven === "up"
+                            ? "text-brand-leaf font-extrabold"
+                            : ""
+                        }`}
+                        title="Confirmar que a Bibi IA entendeu certinho"
+                      >
+                        <ThumbsUp size={11} />
+                        <span>
+                          {msg.feedbackGiven === "up" ? "Aprendido!" : "Acertou"}
+                        </span>
+                      </button>
+                      {msg.userPromptForFeedback && (
+                        <button
+                          onClick={() => {
+                            setTeachPhrase(msg.userPromptForFeedback || "");
+                            if (msg.mlPredictedIntent) {
+                              setTeachIntent(msg.mlPredictedIntent);
+                            }
+                            setShowBrainPanel(true);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                          className="inline-flex items-center gap-1 hover:text-amber-700 transition"
+                          title="Ensinar à Bibi IA o que essa frase significava"
+                        >
+                          <GraduationCap size={11} />
+                          <span>Ensinar / Corrigir</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

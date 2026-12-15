@@ -5,6 +5,7 @@ import {
   ExtraExpense,
   FairCycle,
   FruitItem,
+  LearnedIntent,
   normalizeText,
   Order,
   OrderItem,
@@ -24,6 +25,16 @@ import {
   AiConversationContext,
   AiExecutedAction,
 } from "../shared/aiTypes.js";
+import {
+  applyExplicitTeaching,
+  buildGeminiLearningContext,
+  checkHistoricalCostAnomaly,
+  ensureAiLearning,
+  penalizeUndoneLearning,
+  predictIntentML,
+  recordLearnedInteraction,
+  resolveLearnedFruitAlias,
+} from "./bibiLearning.js";
 
 const STOPWORDS = new Set([
   "a",
@@ -151,6 +162,14 @@ export function findBestFruitMatch(
   const byId = pool.find((f) => f.id === query);
   if (byId) return byId;
 
+  // 1b. Learned personal aliases / nicknames taught to Bibi IA
+  const byLearnedAlias = resolveLearnedFruitAlias(
+    query,
+    pool,
+    storage.getState().aiLearning
+  );
+  if (byLearnedAlias) return byLearnedAlias;
+
   const qTokens = tokenizeClean(query);
   if (qTokens.length === 0) return null;
 
@@ -238,6 +257,10 @@ interface ToolExecEnv {
   fairId: string;
   actions: AiExecutedAction[];
   context: AiConversationContext;
+  rawUserMessage?: string;
+  usedMl?: boolean;
+  mlConfidence?: number | null;
+  mlPredictedIntent?: LearnedIntent | null;
 }
 
 async function toolRegisterPurchase(
@@ -332,6 +355,7 @@ async function toolRegisterPurchase(
   let suggestedPrice: number | null = null;
   let effectiveUnitCost: number | null = null;
   let targetMargin = 45;
+  let anomalyAdvice: string | null = null;
 
   await storage.update((draft) => {
     const fruit = draft.fruits.find((f) => f.id === targetFruit!.id)!;
@@ -371,6 +395,22 @@ async function toolRegisterPurchase(
       suggestedPrice = roundCurrency(
         effectiveUnitCost * (1 + targetMargin / 100)
       );
+    }
+
+    anomalyAdvice = checkHistoricalCostAnomaly(
+      draft.batches,
+      fruit,
+      effectiveUnitCost,
+      createdBatch.id
+    );
+
+    if (env.rawUserMessage) {
+      recordLearnedInteraction(draft, {
+        text: env.rawUserMessage,
+        intent: "purchase",
+        fruitId: fruit.id,
+        actionEntityId: createdBatch.id,
+      });
     }
   });
 
@@ -452,7 +492,7 @@ async function toolRegisterPurchase(
     createdBatch.totalPrice
   )} (custo ${
     displayUnitCost ? `${formatBRL(displayUnitCost)}/${unitShort}` : "calculado"
-  }).${priceAdvice}`;
+  }).${priceAdvice}${anomalyAdvice ? `\n\n${anomalyAdvice}` : ""}`;
 }
 
 async function toolUpdateLastPurchase(
@@ -663,6 +703,14 @@ async function toolRegisterExpense(
       createdAt: new Date().toISOString(),
     };
     draft.expenses.unshift(created);
+    if (env.rawUserMessage) {
+      recordLearnedInteraction(draft, {
+        text: env.rawUserMessage,
+        intent: "expense",
+        expenseCategory: category,
+        actionEntityId: created.id,
+      });
+    }
   });
 
   env.context.lastActionType = "expense_created";
@@ -733,6 +781,14 @@ async function toolRegisterWaste(
       createdAt: new Date().toISOString(),
     };
     draft.wastes.unshift(created);
+    if (env.rawUserMessage) {
+      recordLearnedInteraction(draft, {
+        text: env.rawUserMessage,
+        intent: "waste",
+        fruitId: fruit!.id,
+        actionEntityId: created.id,
+      });
+    }
   });
 
   env.context.lastActionType = "waste_created";
@@ -1050,6 +1106,15 @@ async function toolMarkFruitOutOfStock(
   }
 
   const res = await markFruitOutOfStockInState(fruit.id, env.fairId, true);
+  if (env.rawUserMessage) {
+    await storage.update((draft) => {
+      recordLearnedInteraction(draft, {
+        text: env.rawUserMessage!,
+        intent: "out_of_stock",
+        fruitId: fruit!.id,
+      });
+    });
+  }
 
   env.context.lastFruitId = fruit.id;
   env.context.lastFruitName = fruit.name;
@@ -1110,6 +1175,9 @@ export async function undoBibiAction(
       const before = draft.orders.length;
       draft.orders = draft.orders.filter((o) => o.id !== entityId);
       removed = draft.orders.length < before;
+    }
+    if (removed) {
+      penalizeUndoneLearning(draft, entityId);
     }
   });
 
@@ -1370,6 +1438,28 @@ const GEMINI_TOOLS = [
         },
       },
       {
+        name: "teach_vocabulary",
+        description:
+          "Ensina à Bibi IA um novo apelido/gíria de fruta ou preferência personalizada do casal (ex: 'aprende que pratinha é banana prata', 'lembra que...').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            alias: {
+              type: "STRING",
+              description: "Apelido, gíria ou abreviação falada pelo usuário.",
+            },
+            targetFruitName: {
+              type: "STRING",
+              description: "Nome da fruta real no catálogo.",
+            },
+            customNote: {
+              type: "STRING",
+              description: "Regra ou preferência geral ensinada pelo usuário.",
+            },
+          },
+        },
+      },
+      {
         name: "query_status",
         description:
           "Consulta lista do que falta comprar na Ceasa, resumo financeiro/caixa da feira ou status de uma fruta específica.",
@@ -1420,10 +1510,12 @@ Contexto recente da conversa: última fruta falada="${
   }".
 
 REGRAS OBRIGATÓRIAS:
-1. Sempre use as ferramentas (tools) para lançar compras, corrigir valores, atualizar preços, registrar gastos extras, quebras, cortes, pedidos ou consultar o sistema. NUNCA invente que lançou algo sem chamar a tool!
+1. Sempre use as ferramentas (tools) para lançar compras, corrigir valores, atualizar preços, registrar gastos extras, quebras, cortes, pedidos, ensinar apelidos ou consultar o sistema. NUNCA invente que lançou algo sem chamar a tool!
 2. Se o usuário enviar foto de recibo, cupom ou anotação em papel da Ceasa, leia todos os itens legíveis e chame register_purchase (ou register_expense) para cada item encontrado.
 3. Entenda expressões brasileiras naturais da Ceasa: "comprei 4 bandeja por 30 reais" (quantityUnits=4, totalPrice=30), "paguei 45 e deu 12,5 kg" (weightKg=12.5, totalPrice=45), "1 caixa de banana prata de 18kg por 65" (fruitName="Banana Prata", weightKg=18, quantityUnits=1, totalPrice=65).
-4. Responda em português brasileiro, de forma curta, direta, amigável e prática para quem está com pressa no celular.`;
+4. Responda em português brasileiro, de forma curta, direta, amigável e prática para quem está com pressa no celular.${buildGeminiLearningContext(
+    state.aiLearning
+  )}`;
 
   const contents: any[] = [];
   const recentHistory = (req.history || []).slice(-6);
@@ -1533,6 +1625,32 @@ REGRAS OBRIGATÓRIAS:
           toolResult = await toolRegisterOrder(env, args);
         } else if (name === "mark_fruit_out_of_stock") {
           toolResult = await toolMarkFruitOutOfStock(env, args);
+        } else if (name === "teach_vocabulary") {
+          const curState = storage.getState();
+          const targetFruit = args.targetFruitName
+            ? findBestFruitMatch(args.targetFruitName, curState.fruits)
+            : null;
+          let summary = "";
+          await storage.update((draft) => {
+            const res = applyExplicitTeaching(draft, {
+              phrase: "",
+              alias: args.alias,
+              fruitId: targetFruit?.id || null,
+              customNote: args.customNote,
+            });
+            summary = res.summary;
+          });
+          env.actions.push({
+            id: `learn_${Date.now()}`,
+            type: "learned_rule",
+            title: "Novo Aprendizado Salvo",
+            subtitle: args.alias
+              ? `"${args.alias}" → ${targetFruit?.name || args.targetFruitName}`
+              : args.customNote || "Preferência registrada",
+            emoji: "🧠",
+            canUndo: false,
+          });
+          toolResult = summary;
         } else if (name === "undo_last_action") {
           if (env.context.lastActionType && env.context.lastActionEntityId) {
             const res = await undoBibiAction(
@@ -1725,6 +1843,75 @@ async function runNativeAssistant(
 
   if (!rawMsg) {
     return "Pode falar ou digitar sua compra! Ex: *\"Comprei 4 bandejas de morango por 30 reais\"* ou *\"O que falta comprar hoje?\"*";
+  }
+
+  // 0. Conversational Teaching ("aprende que quando eu falar pratinha é banana prata", "lembra que...")
+  const teachAliasMatch =
+    rawMsg.match(
+      /(?:aprende|aprenda|ensina|entenda|saiba)\s+(?:que\s+)?(?:quando\s+(?:eu|a\s+gente|nos)\s+(?:falar|escrever|mandar|disser)\s+)?["']?([^"':=]+?)["']?\s+(?:e|é|significa|quer\s+dizer|seja|=)\s+["']?([^"'.!\n]+)["']?/i
+    ) ||
+    rawMsg.match(
+      /chama\s+(?:a\s+|o\s+)?["']?([^"']+?)["']?\s+de\s+["']?([^"'.!\n]+)["']?/i
+    );
+
+  if (teachAliasMatch) {
+    const isChama = /^chama\s+/i.test(rawMsg.trim());
+    const rawAlias = (isChama ? teachAliasMatch[2] : teachAliasMatch[1]).trim();
+    const rawTarget = (isChama ? teachAliasMatch[1] : teachAliasMatch[2]).trim();
+    const targetFruit = findBestFruitMatch(rawTarget, state.fruits);
+
+    if (targetFruit && rawAlias.length >= 2) {
+      let summary = "";
+      await storage.update((draft) => {
+        const out = applyExplicitTeaching(draft, {
+          phrase: "",
+          alias: rawAlias,
+          fruitId: targetFruit.id,
+        });
+        summary = out.summary;
+      });
+      env.actions.push({
+        id: `learn_${Date.now()}`,
+        type: "learned_rule",
+        title: `Novo Apelido Aprendido`,
+        subtitle: `"${rawAlias}" → ${targetFruit.emoji} ${targetFruit.name}`,
+        emoji: "🧠",
+        canUndo: false,
+      });
+      return `${summary}\nPode testar falando por exemplo: *"Comprei 5 ${SALE_UNIT_SHORT[targetFruit.saleUnit]} de ${rawAlias} por 25 reais"*.`;
+    }
+  }
+
+  const teachNoteMatch = rawMsg.match(
+    /^(?:bibi[, ]+)?(?:aprende|aprenda|lembra|lembre(?:-se)?)\s*(?:que|:)\s*(.+)$/i
+  );
+  if (teachNoteMatch) {
+    const noteText = teachNoteMatch[1].trim();
+    let summary = "";
+    await storage.update((draft) => {
+      const out = applyExplicitTeaching(draft, {
+        phrase: "",
+        customNote: noteText,
+      });
+      summary = out.summary;
+    });
+    env.actions.push({
+      id: `note_${Date.now()}`,
+      type: "learned_rule",
+      title: "Preferência Memorizada",
+      subtitle: noteText,
+      emoji: "🧠",
+      canUndo: false,
+    });
+    return summary;
+  }
+
+  // Run Online Naive Bayes ML Classifier on incoming message
+  const mlPred = predictIntentML(rawMsg, state.aiLearning);
+  env.mlConfidence = mlPred.confidence;
+  env.mlPredictedIntent = mlPred.intent;
+  if (resolveLearnedFruitAlias(rawMsg, state.fruits, state.aiLearning)) {
+    env.usedMl = true;
   }
 
   // 1. Undo intent ("desfaz", "apaga esse ultimo", "cancela ultimo")
@@ -1942,6 +2129,69 @@ async function runNativeAssistant(
     }
   }
 
+  // 8b. Machine Learning Classifier Routing for user-taught / colloquial expressions!
+  const hasExplicitBuyVerb = /\b(comprei|peguei|arrematei)\b/.test(norm);
+  if (
+    !hasExplicitBuyVerb &&
+    (mlPred.confidence >= 0.52 || Boolean(mlPred.matchedPersonalExample))
+  ) {
+    if (mlPred.intent === "out_of_stock") {
+      const matched = findBestFruitMatch(rawMsg, state.fruits);
+      if (matched || env.context.lastFruitId) {
+        env.usedMl = true;
+        return await toolMarkFruitOutOfStock(env, {
+          fruitName: matched ? matched.name : undefined,
+        });
+      }
+    } else if (mlPred.intent === "waste") {
+      const nums = extractNumbersFromClause(rawMsg);
+      const qty = nums.weightKg ?? nums.quantityUnits ?? nums.totalPrice;
+      const matched = findBestFruitMatch(rawMsg, state.fruits);
+      if (qty && (matched || env.context.lastFruitId)) {
+        env.usedMl = true;
+        return await toolRegisterWaste(env, {
+          fruitName: matched ? matched.name : undefined,
+          quantity: qty,
+        });
+      }
+    } else if (mlPred.intent === "expense") {
+      const matchedFruit = findBestFruitMatch(rawMsg, state.fruits);
+      if (!matchedFruit || mlPred.matchedPersonalExample?.expenseCategory) {
+        const nums = extractNumbersFromClause(rawMsg);
+        const amount =
+          nums.totalPrice ??
+          parseBRNumber(norm.match(/(\d+(?:[.,]\d+)?)/)?.[1] || "");
+        if (amount && amount > 0) {
+          env.usedMl = true;
+          return await toolRegisterExpense(env, {
+            description: rawMsg.trim(),
+            amount,
+            category: mlPred.matchedPersonalExample?.expenseCategory || undefined,
+          });
+        }
+      }
+    } else if (mlPred.intent === "query_shopping" && mlPred.confidence >= 0.65) {
+      env.usedMl = true;
+      return buildShoppingAndFinancialSummary(state, fair, "shopping").text;
+    } else if (mlPred.intent === "query_financial" && mlPred.confidence >= 0.65) {
+      env.usedMl = true;
+      return buildShoppingAndFinancialSummary(state, fair, "financial").text;
+    } else if (mlPred.intent === "undo" && mlPred.confidence >= 0.7) {
+      if (env.context.lastActionType && env.context.lastActionEntityId) {
+        env.usedMl = true;
+        const res = await undoBibiAction(
+          env.context.lastActionType,
+          env.context.lastActionEntityId
+        );
+        if (res.ok) {
+          env.context.lastActionType = null;
+          env.context.lastActionEntityId = null;
+        }
+        return res.message;
+      }
+    }
+  }
+
   // 9. Multi-clause or single-clause Purchase Entries!
   // Split on ";", "\n", or " e " when followed by a number or purchase verb
   const clauses = rawMsg
@@ -2012,11 +2262,15 @@ export async function handleBibiAssistantChat(
     fairId: activeFair.id,
     actions: [],
     context: { ...(req.context || {}) },
+    rawUserMessage: req.message,
+    usedMl: false,
+    mlConfidence: null,
+    mlPredictedIntent: null,
   };
 
   const { key: geminiKey } = getActiveGeminiKey(state);
   let reply = "";
-  let engine: "gemini" | "native" = "native";
+  let engine: "gemini" | "native" | "ml_hybrid" = "native";
 
   if (req.imageDataUrl && !geminiKey) {
     reply =
@@ -2038,7 +2292,7 @@ export async function handleBibiAssistantChat(
     }
   } else {
     reply = await runNativeAssistant(req, env);
-    engine = "native";
+    engine = env.usedMl ? "ml_hybrid" : "native";
   }
 
   // Dynamic smart suggestions based on current context
@@ -2064,7 +2318,9 @@ export async function handleBibiAssistantChat(
 
   return {
     reply,
-    engine,
+    engine: engine === "native" && env.usedMl ? "ml_hybrid" : engine,
+    mlConfidence: env.mlConfidence,
+    mlPredictedIntent: env.mlPredictedIntent,
     actions: env.actions,
     context: env.context,
     suggestions: suggestions.slice(0, 4),
