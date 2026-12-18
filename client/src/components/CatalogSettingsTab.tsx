@@ -14,6 +14,7 @@ import {
   Search,
   Scissors,
   X,
+  Pencil,
 } from "lucide-react";
 import {
   AdminStateResponse,
@@ -26,12 +27,14 @@ import {
 } from "@/lib/api";
 import {
   FairCycle,
+  FruitItem,
   normalizeText,
   roundCurrency,
   SALE_UNIT_LABELS,
   SALE_UNIT_SHORT,
   SALE_UNITS,
   SaleUnit,
+  sortFruitsAlphabetically,
 } from "@shared/schema";
 import { FruitFairSummary } from "@shared/analytics";
 
@@ -67,7 +70,10 @@ export function CatalogSettingsTab({
 
   // Extra fields when newUnit === "cortada"
   const wholeFruits = useMemo(
-    () => state.fruits.filter((f) => f.active && f.saleUnit !== "cortada"),
+    () =>
+      sortFruitsAlphabetically(
+        state.fruits.filter((f) => f.active && f.saleUnit !== "cortada")
+      ),
     [state.fruits]
   );
   const [sourceFruitId, setSourceFruitId] = useState<string>(
@@ -86,6 +92,111 @@ export function CatalogSettingsTab({
   const [cutPortionDesc, setCutPortionDesc] = useState("500g");
   const [cutSalePriceStr, setCutSalePriceStr] = useState("");
   const [savingCut, setSavingCut] = useState(false);
+
+  // Edit registered fruit modal (Pencil button)
+  const [editingFruit, setEditingFruit] = useState<FruitItem | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editEmoji, setEditEmoji] = useState("🍎");
+  const [editUnit, setEditUnit] = useState<SaleUnit>("kg");
+  const [editCategory, setEditCategory] = useState<FruitItem["category"]>("frutas_dia");
+  const [editPricingMode, setEditPricingMode] = useState<"fixed" | "after_purchase">("fixed");
+  const [editPriceStr, setEditPriceStr] = useState("");
+  const [editTargetMarginStr, setEditTargetMarginStr] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editSourceFruitId, setEditSourceFruitId] = useState("");
+  const [editSourceQtyStr, setEditSourceQtyStr] = useState("2");
+  const [editYieldQtyStr, setEditYieldQtyStr] = useState("3");
+  const [editPortionDesc, setEditPortionDesc] = useState("");
+  const [savingFruitEdit, setSavingFruitEdit] = useState(false);
+
+  const openEditFruitModal = (fruit: FruitItem) => {
+    setEditingFruit(fruit);
+    setEditName(fruit.name);
+    setEditEmoji(fruit.emoji || "🍎");
+    setEditUnit(fruit.saleUnit);
+    setEditCategory(fruit.category || "frutas_dia");
+    setEditPricingMode(fruit.pricingMode);
+    setEditPriceStr(
+      fruit.salePrice !== null ? String(fruit.salePrice).replace(".", ",") : ""
+    );
+    setEditTargetMarginStr(
+      fruit.targetMarginPercent !== null
+        ? String(fruit.targetMarginPercent).replace(".", ",")
+        : ""
+    );
+    setEditNotes(fruit.notes || "");
+    setEditSourceFruitId(fruit.sourceFruitId || wholeFruits[0]?.id || "");
+    setEditSourceQtyStr(
+      fruit.sourceQtyPerYield ? String(fruit.sourceQtyPerYield).replace(".", ",") : "2"
+    );
+    setEditYieldQtyStr(
+      fruit.yieldQty ? String(fruit.yieldQty).replace(".", ",") : "3"
+    );
+    setEditPortionDesc(fruit.portionDesc || "");
+  };
+
+  const handleSaveEditedFruit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFruit) return;
+    if (!editName.trim()) {
+      notify("Informe o nome da fruta.", "error");
+      return;
+    }
+
+    const parsedPrice =
+      editPricingMode === "after_purchase" && !editPriceStr.trim()
+        ? null
+        : parseDecimalInput(editPriceStr);
+
+    if (editPricingMode === "fixed" && (parsedPrice === null || parsedPrice < 0)) {
+      notify("Informe um preço válido para o modo Preço Fixo.", "error");
+      return;
+    }
+
+    const parsedTargetMargin = editTargetMarginStr.trim()
+      ? parseDecimalInput(editTargetMarginStr)
+      : null;
+
+    const unitChanged = editUnit !== editingFruit.saleUnit;
+    const nextStepQty = unitChanged
+      ? editUnit === "kg"
+        ? 0.5
+        : 1
+      : editingFruit.stepQty;
+
+    setSavingFruitEdit(true);
+    try {
+      await apiRequest(`/api/admin/fruits/${editingFruit.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editName.trim(),
+          emoji: editEmoji.trim() || "🍎",
+          saleUnit: editUnit,
+          category: editCategory,
+          stepQty: nextStepQty,
+          pricingMode: editPricingMode,
+          salePrice: parsedPrice,
+          targetMarginPercent: parsedTargetMargin,
+          notes: editNotes.trim(),
+          sourceFruitId: editUnit === "cortada" ? editSourceFruitId || null : null,
+          sourceQtyPerYield:
+            editUnit === "cortada" ? parseDecimalInput(editSourceQtyStr) : null,
+          yieldQty:
+            editUnit === "cortada" ? parseDecimalInput(editYieldQtyStr) : null,
+          portionDesc: editUnit === "cortada" ? editPortionDesc.trim() : "",
+          syncOpenOrdersPrice: true,
+          fairId: activeFair.id,
+        }),
+      });
+      await onRefresh();
+      setEditingFruit(null);
+      notify(`Fruta "${editName.trim()}" atualizada com sucesso!`);
+    } catch (err: any) {
+      notify(err?.message || "Erro ao atualizar fruta.", "error");
+    } finally {
+      setSavingFruitEdit(false);
+    }
+  };
 
   // Settings form
   const [storeName, setStoreName] = useState(state.settings.storeName);
@@ -353,19 +464,21 @@ export function CatalogSettingsTab({
 
   const filteredCatalogFruits = useMemo(() => {
     const q = normalizeText(catalogSearch);
-    return state.fruits.filter((f) => {
-      if (!f.active) return false;
-      if (unitFilter === "kg" && f.saleUnit !== "kg") return false;
-      if (unitFilter === "cortada" && f.saleUnit !== "cortada") return false;
-      if (
-        unitFilter === "unit_tray" &&
-        (f.saleUnit === "kg" || f.saleUnit === "cortada")
-      ) {
-        return false;
-      }
-      if (q && !normalizeText(f.name).includes(q)) return false;
-      return true;
-    });
+    return sortFruitsAlphabetically(
+      state.fruits.filter((f) => {
+        if (!f.active) return false;
+        if (unitFilter === "kg" && f.saleUnit !== "kg") return false;
+        if (unitFilter === "cortada" && f.saleUnit !== "cortada") return false;
+        if (
+          unitFilter === "unit_tray" &&
+          (f.saleUnit === "kg" || f.saleUnit === "cortada")
+        ) {
+          return false;
+        }
+        if (q && !normalizeText(f.name).includes(q)) return false;
+        return true;
+      })
+    );
   }, [state.fruits, catalogSearch, unitFilter]);
 
   const filteredCustomers = useMemo(() => {
@@ -831,6 +944,15 @@ export function CatalogSettingsTab({
 
                       <button
                         type="button"
+                        onClick={() => openEditFruitModal(fruit)}
+                        title="Editar nome, unidade de venda, emoji ou detalhes"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-brand-leaf hover:bg-emerald-50 transition"
+                      >
+                        <Pencil size={15} />
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={async () => {
                           if (!window.confirm(`Remover ${fruit.name} do catálogo?`))
                             return;
@@ -1020,6 +1142,271 @@ export function CatalogSettingsTab({
                     className="h-11 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold disabled:opacity-50"
                   >
                     {savingCut ? "Salvando..." : "Confirmar Corte"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal Editar Fruta Cadastrada (Lápis) */}
+        {editingFruit && (
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
+                  <Pencil size={18} className="text-brand-leaf" />
+                  Editar Fruta: {editingFruit.emoji} {editingFruit.name}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingFruit(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"
+                >
+                  <X size={19} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEditedFruit} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Emoji + Nome da Fruta *
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={editEmoji}
+                      onChange={(e) => setEditEmoji(e.target.value)}
+                      className="w-14 h-11 rounded-xl border border-slate-300 text-center text-lg"
+                      maxLength={4}
+                    />
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="Ex: Uva Verde (500g)"
+                      className="flex-1 h-11 px-3 rounded-xl border border-slate-300 text-sm font-bold text-slate-900"
+                      required
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {[
+                      "🍎",
+                      "🍌",
+                      "🥭",
+                      "🍇",
+                      "🍓",
+                      "🍍",
+                      "🍉",
+                      "🍊",
+                      "🍋",
+                      "🥑",
+                      "🥝",
+                      "🍈",
+                      "🍑",
+                      "🍒",
+                      "🌽",
+                      "🥗",
+                    ].map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => setEditEmoji(em)}
+                        className={`w-7 h-7 rounded-lg text-sm flex items-center justify-center border ${
+                          editEmoji === em
+                            ? "border-brand-leaf bg-emerald-50"
+                            : "border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Unidade de Venda *
+                    </label>
+                    <select
+                      value={editUnit}
+                      onChange={(e) => setEditUnit(e.target.value as SaleUnit)}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-bold text-slate-900"
+                    >
+                      {SALE_UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {SALE_UNIT_LABELS[u]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Categoria
+                    </label>
+                    <select
+                      value={editCategory}
+                      onChange={(e) =>
+                        setEditCategory(e.target.value as FruitItem["category"])
+                      }
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800"
+                    >
+                      <option value="frutas_dia">Frutas do Dia a Dia</option>
+                      <option value="tropicais">Tropicais</option>
+                      <option value="citricas">Cítricas</option>
+                      <option value="especiais">Especiais / Bandejas</option>
+                      <option value="outros">Outros</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Estratégia de Preço
+                    </label>
+                    <select
+                      value={editPricingMode}
+                      onChange={(e) =>
+                        setEditPricingMode(
+                          e.target.value as "fixed" | "after_purchase"
+                        )
+                      }
+                      className="w-full h-11 px-2.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold"
+                    >
+                      <option value="fixed">Preço Fixo Antes</option>
+                      <option value="after_purchase">Definir Após Compra</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Preço Venda (R$/{SALE_UNIT_SHORT[editUnit]})
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editPriceStr}
+                      onChange={(e) => setEditPriceStr(e.target.value)}
+                      placeholder={
+                        editPricingMode === "after_purchase"
+                          ? "Opcional"
+                          : "Ex: 20,00"
+                      }
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-sm font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Markup Alvo (%)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editTargetMarginStr}
+                      onChange={(e) => setEditTargetMarginStr(e.target.value)}
+                      placeholder={`Padrão (${state.settings.defaultMarginPercent}%)`}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-300 font-mono text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+
+                {editUnit === "cortada" && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3.5 space-y-2.5">
+                    <p className="text-xs font-extrabold text-amber-950">
+                      🔪 Receita de Rendimento (Fruta Cortada)
+                    </p>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Fruta inteira de origem
+                      </label>
+                      <select
+                        value={editSourceFruitId}
+                        onChange={(e) => setEditSourceFruitId(e.target.value)}
+                        className="w-full h-10 px-2.5 rounded-xl border border-amber-300 bg-white text-xs font-bold"
+                      >
+                        <option value="">Sem vínculo fixo</option>
+                        {wholeFruits
+                          .filter((wf) => wf.id !== editingFruit.id)
+                          .map((wf) => (
+                            <option key={wf.id} value={wf.id}>
+                              {wf.emoji} {wf.name} ({SALE_UNIT_SHORT[wf.saleUnit]})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
+                          Qtd Inteira Usada
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={editSourceQtyStr}
+                          onChange={(e) => setEditSourceQtyStr(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
+                          Potes Gerados
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={editYieldQtyStr}
+                          onChange={(e) => setEditYieldQtyStr(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
+                          Porção (ex: 500g)
+                        </label>
+                        <input
+                          type="text"
+                          value={editPortionDesc}
+                          onChange={(e) => setEditPortionDesc(e.target.value)}
+                          placeholder="500g"
+                          className="w-full h-9 px-2.5 rounded-xl border border-amber-300 bg-white text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Observação para os Clientes (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder="Ex: Sem semente · bandeja de 500g"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFruit(null)}
+                    className="h-11 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingFruitEdit}
+                    className="h-11 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Save size={15} />
+                    {savingFruitEdit ? "Salvando..." : "Salvar Alterações"}
                   </button>
                 </div>
               </form>

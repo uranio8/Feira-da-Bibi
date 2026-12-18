@@ -40,6 +40,7 @@ import {
   SALE_UNIT_SHORT,
   SALE_UNITS,
   SaleUnit,
+  sortFruitsAlphabetically,
   WASTE_REASON_LABELS,
   WasteRecord,
 } from "@shared/schema";
@@ -65,7 +66,7 @@ export function PurchasesStockTab({
   >("calculator");
 
   const activeFruits = useMemo(
-    () => state.fruits.filter((f) => f.active),
+    () => sortFruitsAlphabetically(state.fruits.filter((f) => f.active)),
     [state.fruits]
   );
   const [selectedFruitId, setSelectedFruitId] = useState<string>(
@@ -140,6 +141,9 @@ export function PurchasesStockTab({
     state.fruits.find((f) => f.id === selectedFruitId) || activeFruits[0];
   const selectedSummary = fruitSummaries.find(
     (s) => s.fruit.id === selectedFruit?.id
+  );
+  const selectedWasteSummary = fruitSummaries.find(
+    (s) => s.fruit.id === wasteFruitId
   );
 
   const liveCalc = useMemo(() => {
@@ -1954,17 +1958,51 @@ export function PurchasesStockTab({
                     onChange={(e) => setWasteFruitId(e.target.value)}
                     className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
                   >
-                    {activeFruits.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.emoji} {f.name} ({SALE_UNIT_SHORT[f.saleUnit]})
-                      </option>
-                    ))}
+                    {activeFruits.map((f) => {
+                      const sum = fruitSummaries.find((s) => s.fruit.id === f.id);
+                      const avail = sum?.availableReadyStockQty ?? 0;
+                      const bought = sum?.boughtQtyInSaleUnit ?? 0;
+                      const stockHint =
+                        avail > 0
+                          ? ` — Livre: ${formatQty(avail, f.saleUnit)}`
+                          : bought > 0
+                          ? ` — Comprado: ${formatQty(bought, f.saleUnit)}`
+                          : "";
+                      return (
+                        <option key={f.id} value={f.id}>
+                          {f.emoji} {f.name} ({SALE_UNIT_SHORT[f.saleUnit]}){stockHint}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Quantidade perdida
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Quantidade perdida
+                    </label>
+                    {selectedWasteSummary &&
+                      selectedWasteSummary.availableReadyStockQty > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWasteQtyStr(
+                              String(
+                                selectedWasteSummary.availableReadyStockQty
+                              ).replace(".", ",")
+                            )
+                          }
+                          className="text-[10px] font-extrabold text-amber-700 hover:underline"
+                        >
+                          Usar saldo livre (
+                          {formatQty(
+                            selectedWasteSummary.availableReadyStockQty,
+                            selectedWasteSummary.fruit.saleUnit
+                          )}
+                          )
+                        </button>
+                      )}
+                  </div>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -1975,6 +2013,65 @@ export function PurchasesStockTab({
                   />
                 </div>
               </div>
+
+              {/* Live Current Stock Indicator for Selected Fruit */}
+              {selectedWasteSummary && (
+                <div className="rounded-xl border border-amber-200/90 bg-amber-50/75 px-3 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+                    <span>
+                      📦 <strong>Saldo livre atual:</strong>{" "}
+                      <strong
+                        className={
+                          selectedWasteSummary.availableReadyStockQty > 0
+                            ? "text-emerald-700 font-mono"
+                            : "text-slate-600 font-mono"
+                        }
+                      >
+                        {formatQty(
+                          selectedWasteSummary.availableReadyStockQty,
+                          selectedWasteSummary.fruit.saleUnit
+                        )}
+                      </strong>
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      (Comprado:{" "}
+                      <strong>
+                        {formatQty(
+                          selectedWasteSummary.boughtQtyInSaleUnit,
+                          selectedWasteSummary.fruit.saleUnit
+                        )}
+                      </strong>{" "}
+                      · Nos pedidos:{" "}
+                      <strong>
+                        {formatQty(
+                          selectedWasteSummary.totalCommittedQty,
+                          selectedWasteSummary.fruit.saleUnit
+                        )}
+                      </strong>
+                      {selectedWasteSummary.wasteQty > 0
+                        ? ` · Já perdido: ${formatQty(
+                            selectedWasteSummary.wasteQty,
+                            selectedWasteSummary.fruit.saleUnit
+                          )}`
+                        : ""}
+                      )
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const typedQty = parseDecimalInput(wasteQtyStr);
+                    const unitCost = selectedWasteSummary.avgCostInSaleUnit;
+                    if (typedQty && typedQty > 0 && unitCost !== null) {
+                      return (
+                        <span className="text-[11px] font-mono font-extrabold text-rose-700 shrink-0">
+                          Perda estimada: {formatCurrency(typedQty * unitCost)}
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">

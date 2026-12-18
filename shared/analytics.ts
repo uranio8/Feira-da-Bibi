@@ -1,4 +1,5 @@
 import {
+  compareFruitsAlphabetically,
   computeOrderTotals,
   FairCycle,
   FruitItem,
@@ -426,7 +427,8 @@ export function computeFairAnalytics(
         realMarginOnSalePercent,
         ordersCount,
       };
-    });
+    })
+    .sort((a, b) => compareFruitsAlphabetically(a.fruit, b.fruit));
 
   let fruitsRevenue = 0;
   let soldItemsCostTotal = 0;

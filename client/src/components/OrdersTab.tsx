@@ -74,7 +74,12 @@ export function OrdersTab({
   const [saving, setSaving] = useState(false);
 
   const activeFruits = useMemo(
-    () => state.fruits.filter((f) => f.active),
+    () =>
+      [...state.fruits]
+        .filter((f) => f.active)
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" })
+        ),
     [state.fruits]
   );
 

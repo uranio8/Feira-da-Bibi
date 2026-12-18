@@ -468,3 +468,16 @@ export function normalizeText(str: string): string {
     .trim()
     .toLowerCase();
 }
+
+export function compareFruitsAlphabetically<T extends { name: string }>(
+  a: T,
+  b: T
+): number {
+  return a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" });
+}
+
+export function sortFruitsAlphabetically<T extends { name: string }>(
+  list: T[]
+): T[] {
+  return [...list].sort(compareFruitsAlphabetically);
+}

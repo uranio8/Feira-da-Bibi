@@ -685,8 +685,13 @@ export function BibiAiChatTab({
                   className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
                 >
                   <option value="">Qual fruta é?</option>
-                  {state.fruits
+                  {[...state.fruits]
                     .filter((f) => f.active !== false)
+                    .sort((a, b) =>
+                      a.name.localeCompare(b.name, "pt-BR", {
+                        sensitivity: "base",
+                      })
+                    )
                     .map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.emoji} {f.name}

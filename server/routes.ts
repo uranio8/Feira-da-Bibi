@@ -704,6 +704,7 @@ export function registerRoutes(app: Express) {
       if (!fruit) return;
       found = true;
 
+      const prevUnit = fruit.saleUnit;
       if (typeof body.name === "string" && body.name.trim()) fruit.name = body.name.trim();
       if (typeof body.emoji === "string" && body.emoji.trim()) fruit.emoji = body.emoji.trim();
       if (body.category) fruit.category = body.category;
@@ -741,17 +742,31 @@ export function registerRoutes(app: Express) {
         fruit.portionDesc = body.portionDesc.trim();
       }
 
-      // Propagate newly defined price to all unpaid orders of the active fair
-      if (body.syncOpenOrdersPrice && fruit.salePrice !== null) {
-        const targetFairId = body.fairId || draft.activeFairId;
-        for (const order of draft.orders) {
-          if (
-            order.fairId === targetFairId &&
-            order.status !== "cancelled" &&
-            order.paymentStatus === "unpaid"
-          ) {
-            for (const item of order.items) {
-              if (item.fruitId === fruit.id) {
+      // Sync updated fruit metadata (name, emoji, unit) and price on active fair open records
+      const targetFairId = body.fairId || draft.activeFairId;
+      for (const batch of draft.batches) {
+        if (batch.fairId === targetFairId && batch.fruitId === fruit.id) {
+          batch.fruitName = fruit.name;
+          batch.saleUnit = fruit.saleUnit;
+        }
+      }
+      for (const order of draft.orders) {
+        if (order.fairId === targetFairId && order.status !== "cancelled") {
+          for (const item of order.items) {
+            if (item.fruitId === fruit.id) {
+              item.fruitName = fruit.name;
+              item.emoji = fruit.emoji;
+              if (prevUnit !== fruit.saleUnit) {
+                if (item.orderUnit === prevUnit) {
+                  item.orderUnit = fruit.saleUnit;
+                }
+                item.unit = fruit.saleUnit;
+              }
+              if (
+                body.syncOpenOrdersPrice &&
+                fruit.salePrice !== null &&
+                order.paymentStatus === "unpaid"
+              ) {
                 item.unitPrice = fruit.salePrice;
               }
             }
