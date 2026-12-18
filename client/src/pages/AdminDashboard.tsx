@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
   BarChart3,
   Sparkles,
+  Route,
   Wifi,
   WifiOff,
   LogOut,
@@ -33,6 +34,7 @@ import { SpreadsheetExportTab } from "@/components/SpreadsheetExportTab";
 import { CatalogSettingsTab } from "@/components/CatalogSettingsTab";
 import { FinancialControlTab } from "@/components/FinancialControlTab";
 import { BibiAiChatTab } from "@/components/BibiAiChatTab";
+import { DeliveryRoutesTab } from "@/components/DeliveryRoutesTab";
 
 export function AdminDashboard() {
   const [authenticated, setAuthenticated] = useState<boolean>(!!getAuthToken());
@@ -265,6 +267,13 @@ export function AdminDashboard() {
       badge: 0,
     },
     {
+      id: "routes",
+      label: "Rotas & Frete",
+      shortLabel: "Rotas",
+      icon: Route,
+      badge: 0,
+    },
+    {
       id: "ai",
       label: "Bibi IA",
       shortLabel: "Bibi IA",
@@ -355,6 +364,20 @@ export function AdminDashboard() {
               <ExternalLink size={13} />
               <span className="hidden sm:inline">Cardápio</span>
             </a>
+
+            {/* Mobile Rotas & Frete button */}
+            <button
+              onClick={() => handleNavigate("routes")}
+              className={`md:hidden h-8 px-2 rounded-xl border text-xs font-extrabold flex items-center gap-1 transition ${
+                activeTab === "routes"
+                  ? "bg-brand-leaf text-white border-brand-leaf"
+                  : "border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}
+              title="Rotas de Entrega & Taxa Justa"
+            >
+              <Route size={14} />
+              <span className="hidden xs:inline">Rotas</span>
+            </button>
 
             {/* Mobile Bibi IA button */}
             <button
@@ -547,6 +570,17 @@ export function AdminDashboard() {
             avgCostByFruitId={avgCostByFruitId}
             onRefresh={() => fetchState(false)}
             onOptimisticOrderMutation={applyOptimisticOrderMutation}
+            onNavigateTab={handleNavigate}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === "routes" && (
+          <DeliveryRoutesTab
+            state={state}
+            activeFair={activeFair}
+            avgCostByFruitId={avgCostByFruitId}
+            onRefresh={() => fetchState(false)}
             notify={notify}
           />
         )}

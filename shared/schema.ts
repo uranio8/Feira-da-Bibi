@@ -51,6 +51,17 @@ export interface FlyerMeta {
   createdAt: string;
 }
 
+export type FeeSplitMode = "proportional" | "direct" | "equal";
+export type FeeRoundingMode = "exact" | "0.5" | "1";
+
+export interface CachedGeocodePoint {
+  lat: number;
+  lon: number;
+  displayName: string;
+  precision: "exact" | "street" | "neighborhood";
+  updatedAt: string;
+}
+
 export interface AppSettings {
   storeName: string;
   tagline: string;
@@ -63,6 +74,14 @@ export interface AppSettings {
   catalogStatus: "open" | "ready_stock_only" | "closed";
   catalogBannerNote: string;
   showDefaultFlyerInCatalog?: boolean;
+  deliveryOriginAddress?: string;
+  deliveryDefaultCity?: string;
+  vehicleKmPerLiter?: number;
+  fuelPricePerLiter?: number;
+  includeReturnInRoute?: boolean;
+  extraFeePerStop?: number;
+  feeSplitMode?: FeeSplitMode;
+  feeRounding?: FeeRoundingMode;
   adminPin: string;
   geminiApiKey?: string;
 }
@@ -258,6 +277,7 @@ export interface DatabaseState {
   prepConversions?: PrepConversion[];
   flyers?: FlyerMeta[];
   aiLearning?: AiLearningState;
+  geocodeCache?: Record<string, CachedGeocodePoint>;
   orders: Order[];
   wastes: WasteRecord[];
   expenses: ExtraExpense[];

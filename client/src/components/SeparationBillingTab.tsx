@@ -16,6 +16,7 @@ import {
   Search,
   X,
   CheckCheck,
+  Route,
 } from "lucide-react";
 import {
   AdminStateResponse,
@@ -47,6 +48,7 @@ interface SeparationBillingTabProps {
     optimisticMutator: (order: Order) => Order,
     patchPayload: Record<string, any>
   ) => Promise<void>;
+  onNavigateTab?: (tab: string) => void;
   notify: (msg: string, type?: "success" | "error") => void;
 }
 
@@ -56,6 +58,7 @@ export function SeparationBillingTab({
   avgCostByFruitId,
   onRefresh,
   onOptimisticOrderMutation,
+  onNavigateTab,
   notify,
 }: SeparationBillingTabProps) {
   const [sheetMode, setSheetMode] = useState<"pessoal" | "clientes">("pessoal");
@@ -584,6 +587,27 @@ export function SeparationBillingTab({
             🚚 Entregas ({filterCounts.deliveryCount})
           </button>
         </div>
+
+        {/* Shortcut to Route Optimizer & Fair Delivery Fee Calculator */}
+        {onNavigateTab && filterCounts.deliveryCount > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-emerald-50/75 border border-emerald-200/90 rounded-xl px-3.5 py-2.5 text-xs">
+            <span className="text-emerald-950 font-medium">
+              🗺️ Tem <strong>{filterCounts.deliveryCount}</strong>{" "}
+              {filterCounts.deliveryCount === 1
+                ? "entrega a domicílio pendente"
+                : "entregas a domicílio pendentes"}
+              . Monte a melhor rota e calcule a taxa honesta por gasolina!
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab("routes")}
+              className="self-end sm:self-auto h-8 px-3 rounded-lg bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs inline-flex items-center gap-1.5 shrink-0 touch-manipulation cursor-pointer transition"
+            >
+              <Route size={13} />
+              Calcular Melhor Rota & Taxas →
+            </button>
+          </div>
+        )}
 
         {/* Region / Neighborhood Quick Filter Pills */}
         {regions.list.length > 0 && (

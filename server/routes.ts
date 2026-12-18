@@ -33,6 +33,7 @@ import {
   ensureAiLearning,
   recordLearnedInteraction,
 } from "./bibiLearning.js";
+import { handleOptimizeDeliveryRoute } from "./deliveryRouter.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
@@ -371,8 +372,9 @@ export function registerRoutes(app: Express) {
   app.get("/api/admin/state", requireAdmin, (_req, res) => {
     const state = storage.getState();
     const geminiInfo = getActiveGeminiKey(state);
+    const { geocodeCache: _geo, ...clientState } = state;
     res.json({
-      ...state,
+      ...clientState,
       settings: toPublicSettings(),
       usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
       ephemeralStorageWarning: storage.isEphemeralServerlessStorage(),
@@ -427,6 +429,30 @@ export function registerRoutes(app: Express) {
       }
       if (typeof body.geminiApiKey === "string") {
         draft.settings.geminiApiKey = body.geminiApiKey.trim();
+      }
+      if (typeof body.deliveryOriginAddress === "string") {
+        draft.settings.deliveryOriginAddress = body.deliveryOriginAddress.trim();
+      }
+      if (typeof body.deliveryDefaultCity === "string") {
+        draft.settings.deliveryDefaultCity = body.deliveryDefaultCity.trim();
+      }
+      if (typeof body.vehicleKmPerLiter === "number" && body.vehicleKmPerLiter > 0) {
+        draft.settings.vehicleKmPerLiter = body.vehicleKmPerLiter;
+      }
+      if (typeof body.fuelPricePerLiter === "number" && body.fuelPricePerLiter >= 0) {
+        draft.settings.fuelPricePerLiter = roundCurrency(body.fuelPricePerLiter);
+      }
+      if (typeof body.includeReturnInRoute === "boolean") {
+        draft.settings.includeReturnInRoute = body.includeReturnInRoute;
+      }
+      if (typeof body.extraFeePerStop === "number" && body.extraFeePerStop >= 0) {
+        draft.settings.extraFeePerStop = roundCurrency(body.extraFeePerStop);
+      }
+      if (["proportional", "direct", "equal"].includes(body.feeSplitMode)) {
+        draft.settings.feeSplitMode = body.feeSplitMode;
+      }
+      if (["exact", "0.5", "1"].includes(body.feeRounding)) {
+        draft.settings.feeRounding = body.feeRounding;
       }
     });
 
@@ -1426,6 +1452,50 @@ export function registerRoutes(app: Express) {
       draft.expenses = draft.expenses.filter((e) => e.id !== id);
     });
     res.json({ ok: true });
+  });
+
+  // --- DELIVERY ROUTE OPTIMIZER & FAIR DELIVERY FEE CALCULATOR ---
+  app.post("/api/admin/routes/optimize", requireAdmin, async (req, res) => {
+    try {
+      const result = await handleOptimizeDeliveryRoute(req.body || {});
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({
+        message: err?.message || "Erro ao calcular rota de entrega.",
+      });
+    }
+  });
+
+  app.post("/api/admin/routes/apply-fees", requireAdmin, async (req, res) => {
+    const { fees } = req.body || {};
+    if (!Array.isArray(fees) || fees.length === 0) {
+      res.status(400).json({ message: "Informe as taxas a aplicar." });
+      return;
+    }
+
+    let updatedCount = 0;
+    await storage.update((draft) => {
+      for (const entry of fees) {
+        if (!entry || typeof entry.orderId !== "string") continue;
+        const feeVal = Number(entry.deliveryFee);
+        if (!Number.isFinite(feeVal) || feeVal < 0) continue;
+
+        const order = draft.orders.find((o) => o.id === entry.orderId);
+        if (order) {
+          order.deliveryFee = roundCurrency(feeVal);
+          updatedCount += 1;
+
+          if (entry.saveOnCustomer && order.customerId) {
+            const cust = draft.customers.find((c) => c.id === order.customerId);
+            if (cust) {
+              cust.defaultDeliveryFee = roundCurrency(feeVal);
+            }
+          }
+        }
+      }
+    });
+
+    res.json({ ok: true, updatedCount });
   });
 
   // --- BIBI IA (CONVERSATIONAL ASSISTANT FOR CEASA & FINANCIALS) ---
