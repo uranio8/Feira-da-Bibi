@@ -3,11 +3,17 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Box,
   Calculator,
   Car,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Compass,
   Copy,
+  DollarSign,
   ExternalLink,
   Fuel,
   Loader2,
@@ -18,20 +24,30 @@ import {
   Route,
   Save,
   Send,
+  Snowflake,
   Sparkles,
+  Trash2,
+  X,
+  Zap,
 } from "lucide-react";
 import {
   computeOrderTotals,
+  DELIVERY_SHIFT_LABELS,
+  DELIVERY_SHIFTS,
+  DeliveryShift,
   FairCycle,
   FeeRoundingMode,
   FeeSplitMode,
   Order,
   roundCurrency,
+  SALE_UNIT_SHORT,
 } from "@shared/schema";
 import {
   computeRouteMetricsAndFairFees,
   OptimizeRouteResponse,
+  QuickFreightQuoteResponse,
   RouteGeoNode,
+  summarizeOrderFragility,
 } from "@shared/routeTypes";
 import {
   AdminStateResponse,
@@ -51,7 +67,7 @@ interface DeliveryRoutesTabProps {
 }
 
 // ============================================================================
-// PURE REACT + OPENSTREETMAP SLIPPY TILE & SVG ROUTE MAP (ZERO DEPENDENCIES)
+// PURE REACT + OPENSTREETMAP SLIPPY TILE & SVG ROUTE MAP
 // ============================================================================
 
 function lonToWorldX(lon: number, zoom: number): number {
@@ -103,7 +119,6 @@ function RouteOsmMap({
     const centerLat = (minLat + maxLat) / 2;
     const centerLon = (minLon + maxLon) / 2;
 
-    // Pick highest zoom (9..15) that fits all points with 56px padding
     let bestZoom = 13;
     for (let z = 15; z >= 9; z--) {
       const dx = Math.abs(lonToWorldX(maxLon, z) - lonToWorldX(minLon, z));
@@ -135,7 +150,9 @@ function RouteOsmMap({
     for (let tx = minTileX; tx <= maxTileX; tx++) {
       for (let ty = minTileY; ty <= maxTileY; ty++) {
         if (ty < 0 || ty > maxTileIndex) continue;
-        const wrappedTx = ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1);
+        const wrappedTx =
+          ((tx % (maxTileIndex + 1)) + (maxTileIndex + 1)) %
+          (maxTileIndex + 1);
         tiles.push({
           key: `${bestZoom}-${tx}-${ty}`,
           url: `https://tile.openstreetmap.org/${bestZoom}/${wrappedTx}/${ty}.png`,
@@ -157,7 +174,6 @@ function RouteOsmMap({
 
   const { tiles, project } = mapProjection;
 
-  // Build polyline points (use OSRM polyline if order hasn't been manually changed, or node-to-node segments)
   const pathPoints =
     polylineCoords.length >= 2
       ? polylineCoords.map(([lat, lon]) => project(lat, lon))
@@ -183,7 +199,6 @@ function RouteOsmMap({
           className="relative shrink-0"
           style={{ width: `${width}px`, height: `${height}px` }}
         >
-          {/* OpenStreetMap Street Tiles */}
           {tiles.map((t) => (
             <img
               key={t.key}
@@ -195,7 +210,6 @@ function RouteOsmMap({
             />
           ))}
 
-          {/* SVG Route Path + Numbered Stop Markers */}
           <svg
             width={width}
             height={height}
@@ -223,7 +237,6 @@ function RouteOsmMap({
               </>
             )}
 
-            {/* Origin Marker */}
             {originPos && (
               <g transform={`translate(${originPos[0]}, ${originPos[1]})`}>
                 <circle
@@ -244,13 +257,15 @@ function RouteOsmMap({
               </g>
             )}
 
-            {/* Numbered Customer Stop Markers */}
             {orderedStopIndices.map((nodeIdx, posIdx) => {
               const n = nodes[nodeIdx];
               if (!n) return null;
               const [x, y] = project(n.lat, n.lon);
               return (
-                <g key={n.orderId || nodeIdx} transform={`translate(${x}, ${y})`}>
+                <g
+                  key={n.orderId || nodeIdx}
+                  transform={`translate(${x}, ${y})`}
+                >
                   <circle
                     r="14"
                     fill="#dc2626"
@@ -277,7 +292,9 @@ function RouteOsmMap({
 
       <div className="absolute bottom-2 left-2.5 bg-white/90 backdrop-blur-xs px-2.5 py-1 rounded-lg text-[10px] font-bold text-slate-700 border border-slate-200 flex items-center gap-3">
         <span>🏠 Ponto de Partida</span>
-        <span className="text-red-600">● 1..{orderedStopIndices.length} Entregas</span>
+        <span className="text-red-600">
+          ● 1..{orderedStopIndices.length} Entregas
+        </span>
       </div>
       <div className="absolute bottom-2 right-2.5 bg-white/80 px-2 py-0.5 rounded text-[9px] text-slate-500">
         © OpenStreetMap
@@ -297,7 +314,7 @@ export function DeliveryRoutesTab({
   onRefresh,
   notify,
 }: DeliveryRoutesTabProps) {
-  // Vehicle & Fuel Settings
+  // Vehicle, Fuel, ETA & Free-Delivery Radius Settings
   const [originAddress, setOriginAddress] = useState(
     state.settings.deliveryOriginAddress || ""
   );
@@ -322,6 +339,35 @@ export function DeliveryRoutesTab({
   const [roundingMode, setRoundingMode] = useState<FeeRoundingMode>(
     state.settings.feeRounding || "0.5"
   );
+  const [departureTime, setDepartureTime] = useState(
+    state.settings.defaultDepartureTime || "14:00"
+  );
+  const [avgStopMinStr, setAvgStopMinStr] = useState(
+    String(state.settings.avgStopMinutes ?? 4)
+  );
+  const [freeMaxKmStr, setFreeMaxKmStr] = useState(
+    state.settings.freeDeliveryMaxKm
+      ? String(state.settings.freeDeliveryMaxKm).replace(".", ",")
+      : ""
+  );
+
+  // Quick Standalone Freight Quote Simulator
+  const [showQuickQuote, setShowQuickQuote] = useState(false);
+  const [quoteAddr, setQuoteAddr] = useState("");
+  const [quoteNeigh, setQuoteNeigh] = useState("");
+  const [quoting, setQuoting] = useState(false);
+  const [quoteResult, setQuoteResult] =
+    useState<QuickFreightQuoteResponse | null>(null);
+
+  // Learned Neighborhood Fee Table Drawer
+  const [showNeighTable, setShowNeighTable] = useState(false);
+  const [newNeighName, setNewNeighName] = useState("");
+  const [newNeighKm, setNewNeighKm] = useState("");
+  const [newNeighFee, setNewNeighFee] = useState("");
+
+  // Shift & Multi-Trip Selection
+  const [shiftFilter, setShiftFilter] = useState<DeliveryShift | "all">("all");
+  const [tripCapacityStr, setTripCapacityStr] = useState("5");
 
   // Delivery orders of active fair
   const deliveryOrders = useMemo(
@@ -335,24 +381,26 @@ export function DeliveryRoutesTab({
     [state.orders, activeFair.id]
   );
 
+  const visibleDeliveryOrders = useMemo(() => {
+    if (shiftFilter === "all") return deliveryOrders;
+    return deliveryOrders.filter(
+      (o) => (o.deliveryShift || "any") === shiftFilter
+    );
+  }, [deliveryOrders, shiftFilter]);
+
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>(() =>
-    deliveryOrders
-      .filter((o) => o.status !== "delivered")
-      .map((o) => o.id)
+    deliveryOrders.filter((o) => o.status !== "delivered").map((o) => o.id)
   );
 
-  // Keep newly created delivery orders selected when switching fairs
   useEffect(() => {
     setSelectedOrderIds(
-      deliveryOrders
-        .filter((o) => o.status !== "delivered")
-        .map((o) => o.id)
+      deliveryOrders.filter((o) => o.status !== "delivered").map((o) => o.id)
     );
     setRouteData(null);
     setManualStopOrder(null);
   }, [activeFair.id]);
 
-  // Inline address editor for orders with incomplete addresses
+  // Inline address editor
   const [editingAddrOrderId, setEditingAddrOrderId] = useState<string | null>(
     null
   );
@@ -360,14 +408,17 @@ export function DeliveryRoutesTab({
   const [editNeighText, setEditNeighText] = useState("");
   const [savingAddr, setSavingAddr] = useState(false);
 
-  // Calculated Route Result
+  // Calculated Route Result + Trunk Guide + Street Driver Mode
   const [calculating, setCalculating] = useState(false);
   const [routeData, setRouteData] = useState<OptimizeRouteResponse | null>(
     null
   );
   const [manualStopOrder, setManualStopOrder] = useState<number[] | null>(null);
+  const [showTrunkGuide, setShowTrunkGuide] = useState(false);
+  const [driverModeOpen, setDriverModeOpen] = useState(false);
+  const [driverStopPos, setDriverStopPos] = useState(0);
 
-  // Custom editable fee overrides per orderId (so user can tweak any suggested fee before applying!)
+  // Custom editable fees
   const [customFeesByOrder, setCustomFeesByOrder] = useState<
     Record<string, string>
   >({});
@@ -379,12 +430,13 @@ export function DeliveryRoutesTab({
   const kmPerLiter = Math.max(0.5, parseDecimalInput(kmPerLiterStr) ?? 10.5);
   const fuelPrice = Math.max(0, parseDecimalInput(fuelPriceStr) ?? 6.29);
   const extraPerStop = Math.max(0, parseDecimalInput(extraPerStopStr) ?? 0);
+  const avgStopMinutes = Math.max(0, parseDecimalInput(avgStopMinStr) ?? 4);
+  const freeMaxKm = freeMaxKmStr.trim() ? parseDecimalInput(freeMaxKmStr) : null;
   const pureFuelCostPerKm = roundCurrency(fuelPrice / kmPerLiter);
 
   const activeOrderedStopIndices =
     manualStopOrder || routeData?.optimalStopNodeIndices || [];
 
-  // 0ms live calculation of legs, distances, fuel liters, and honest suggested fees!
   const computedSummary = useMemo(() => {
     if (!routeData || activeOrderedStopIndices.length === 0) return null;
     return computeRouteMetricsAndFairFees({
@@ -398,6 +450,8 @@ export function DeliveryRoutesTab({
       extraFeePerStop: extraPerStop,
       splitMode,
       rounding: roundingMode,
+      departureTimeHHMM: departureTime,
+      avgStopMinutes,
     });
   }, [
     routeData,
@@ -408,9 +462,11 @@ export function DeliveryRoutesTab({
     extraPerStop,
     splitMode,
     roundingMode,
+    departureTime,
+    avgStopMinutes,
   ]);
 
-  // Sync suggested fees into the editable inputs whenever suggested fees change
+  // Sync suggested fees (accounting for freeDeliveryMinOrder + freeDeliveryMaxKm!)
   useEffect(() => {
     if (!computedSummary) return;
     const nextMap: Record<string, string> = {};
@@ -421,15 +477,26 @@ export function DeliveryRoutesTab({
       const ordSubtotal = ord
         ? computeOrderTotals(ord, avgCostByFruitId).itemsSubtotal
         : 0;
-      const qualifiesFree =
+      const meetsMinOrder =
         freeMin !== null && freeMin > 0 && ordSubtotal >= freeMin;
-      const val = qualifiesFree ? 0 : sf.suggestedFeeBRL;
+
+      let val = sf.suggestedFeeBRL;
+      if (meetsMinOrder) {
+        if (!freeMaxKm || freeMaxKm <= 0 || sf.directFromOriginKm <= freeMaxKm) {
+          val = 0;
+        } else {
+          const excessRatio =
+            (sf.directFromOriginKm - freeMaxKm) / sf.directFromOriginKm;
+          val = Math.max(1, roundCurrency(sf.suggestedFeeBRL * excessRatio));
+        }
+      }
       nextMap[sf.orderId] = val.toFixed(2).replace(".", ",");
     }
     setCustomFeesByOrder(nextMap);
   }, [
     computedSummary,
     state.settings.freeDeliveryMinOrder,
+    freeMaxKm,
     deliveryOrders,
     avgCostByFruitId,
   ]);
@@ -441,6 +508,34 @@ export function DeliveryRoutesTab({
         : [...prev, orderId]
     );
   };
+
+  function handleSelectBatchTrip(tripIndex: number) {
+    const cap = Math.max(1, Math.round(parseDecimalInput(tripCapacityStr) ?? 5));
+    const pendingPool = visibleDeliveryOrders.filter(
+      (o) => o.status !== "delivered"
+    );
+    const slice = pendingPool.slice(tripIndex * cap, (tripIndex + 1) * cap);
+    if (slice.length === 0) {
+      notify("Não há entregas pendentes nessa faixa.", "error");
+      return;
+    }
+    setSelectedOrderIds(slice.map((o) => o.id));
+    notify(
+      `Selecionadas ${slice.length} entregas para a Viagem ${tripIndex + 1}!`
+    );
+  }
+
+  async function handleChangeOrderShift(orderId: string, shift: DeliveryShift) {
+    try {
+      await apiRequest(`/api/admin/orders/${orderId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ deliveryShift: shift }),
+      });
+      await onRefresh();
+    } catch (err: any) {
+      notify(err?.message || "Erro ao mudar turno.", "error");
+    }
+  }
 
   async function handleSaveVehicleSettings() {
     try {
@@ -455,12 +550,87 @@ export function DeliveryRoutesTab({
           extraFeePerStop: extraPerStop,
           feeSplitMode: splitMode,
           feeRounding: roundingMode,
+          defaultDepartureTime: departureTime.trim(),
+          avgStopMinutes,
+          freeDeliveryMaxKm: freeMaxKm,
         }),
       });
       await onRefresh();
-      notify("Dados do carro e endereço de saída salvos!");
+      notify("Dados do carro, horários e regras de frete salvos!");
     } catch (err: any) {
       notify(err?.message || "Erro ao salvar configurações.", "error");
+    }
+  }
+
+  async function handleRunQuickQuote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!quoteAddr.trim() && !quoteNeigh.trim()) {
+      notify("Digite a rua, CEP ou bairro do cliente.", "error");
+      return;
+    }
+    setQuoting(true);
+    try {
+      const res = await apiRequest<QuickFreightQuoteResponse>(
+        "/api/admin/routes/quote",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            address: quoteAddr.trim(),
+            neighborhood: quoteNeigh.trim(),
+            originAddress: originAddress.trim(),
+            defaultCity: defaultCity.trim(),
+            kmPerLiter,
+            fuelPricePerLiter: fuelPrice,
+            includeReturn,
+            extraFeePerStop: extraPerStop,
+            rounding: roundingMode,
+          }),
+        }
+      );
+      setQuoteResult(res);
+    } catch (err: any) {
+      notify(err?.message || "Erro ao cotar frete.", "error");
+    } finally {
+      setQuoting(false);
+    }
+  }
+
+  async function handleSaveNeighborhoodRule(e: React.FormEvent) {
+    e.preventDefault();
+    const fee = parseDecimalInput(newNeighFee);
+    if (!newNeighName.trim() || fee === null || fee < 0) {
+      notify("Informe o nome do bairro e o valor da taxa.", "error");
+      return;
+    }
+    try {
+      await apiRequest("/api/admin/routes/neighborhood-fees", {
+        method: "POST",
+        body: JSON.stringify({
+          neighborhood: newNeighName.trim(),
+          avgKm: parseDecimalInput(newNeighKm) || 0,
+          suggestedFee: fee,
+        }),
+      });
+      setNewNeighName("");
+      setNewNeighKm("");
+      setNewNeighFee("");
+      await onRefresh();
+      notify("Taxa fixa do bairro salva no Cardápio Online!");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao salvar bairro.", "error");
+    }
+  }
+
+  async function handleDeleteNeighborhoodRule(key: string) {
+    try {
+      await apiRequest(
+        `/api/admin/routes/neighborhood-fees/${encodeURIComponent(key)}`,
+        { method: "DELETE" }
+      );
+      await onRefresh();
+      notify("Bairro removido da tabela.");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao remover bairro.", "error");
     }
   }
 
@@ -514,11 +684,14 @@ export function DeliveryRoutesTab({
             extraFeePerStop: extraPerStop,
             feeSplitMode: splitMode,
             feeRounding: roundingMode,
+            defaultDepartureTime: departureTime.trim(),
+            avgStopMinutes,
           }),
         }
       );
       setRouteData(res);
       setManualStopOrder(null);
+      setDriverStopPos(0);
       await onRefresh();
       if (res.optimalStopNodeIndices.length === 0) {
         notify(
@@ -541,10 +714,7 @@ export function DeliveryRoutesTab({
 
   function moveStopInSequence(posIdx: number, direction: -1 | 1) {
     const targetIdx = posIdx + direction;
-    if (
-      targetIdx < 0 ||
-      targetIdx >= activeOrderedStopIndices.length
-    ) {
+    if (targetIdx < 0 || targetIdx >= activeOrderedStopIndices.length) {
       return;
     }
     const copy = [...activeOrderedStopIndices];
@@ -567,6 +737,7 @@ export function DeliveryRoutesTab({
       return {
         orderId: s.orderId,
         deliveryFee: Math.max(0, parsed ?? s.suggestedFeeBRL),
+        directKm: s.directFromOriginKm,
         saveOnCustomer: saveFeeOnCustomerToo,
       };
     });
@@ -582,7 +753,7 @@ export function DeliveryRoutesTab({
       await onRefresh();
       notify(
         singleOrderId
-          ? "Taxa de entrega aplicada ao pedido (já atualizada na conta do WhatsApp)!"
+          ? "Taxa de entrega aplicada ao pedido!"
           : `Taxas de entrega aplicadas em todos os ${payload.length} pedidos!`
       );
     } catch (err: any) {
@@ -615,6 +786,71 @@ export function DeliveryRoutesTab({
       notify(err?.message || "Erro ao lançar gasto.", "error");
     } finally {
       setLoggingFuelExpense(false);
+    }
+  }
+
+  function buildOnMyWayWhatsAppText(
+    order: Order,
+    stopNumber: number,
+    etaHHMM: string | null
+  ): string {
+    const firstName = order.customerName.trim().split(/\s+/)[0] || "cliente";
+    const etaPart = etaHHMM
+      ? ` Nossa previsão de chegada aí é por volta de *${etaHHMM}*.`
+      : "";
+    return `Olá, *${firstName}*! 🚗🍃 Já saímos com suas frutas fresquinhas da *${state.settings.storeName}*! Sua entrega é a nossa *${stopNumber}ª parada* desta rota.${etaPart} Até já!`;
+  }
+
+  function handleSendOnMyWayWhatsApp(
+    order: Order,
+    stopNumber: number,
+    etaHHMM: string | null
+  ) {
+    const msg = buildOnMyWayWhatsAppText(order, stopNumber, etaHHMM);
+    const opened = openWhatsAppChat(order.customerPhone, msg);
+    if (!opened) {
+      navigator.clipboard.writeText(msg).then(() => {
+        notify(
+          `Cliente sem DDD — aviso de chegada de ${order.customerName} copiado!`
+        );
+      });
+    }
+  }
+
+  async function handleDriverMarkPaid(order: Order) {
+    try {
+      await apiRequest(`/api/admin/orders/${order.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          paymentStatus: order.paymentStatus === "paid" ? "unpaid" : "paid",
+          paymentMethod: order.paymentStatus === "paid" ? null : "pix",
+        }),
+      });
+      await onRefresh();
+      notify(`Status de pagamento de ${order.customerName} atualizado!`);
+    } catch (err: any) {
+      notify(err?.message || "Erro ao atualizar pagamento.", "error");
+    }
+  }
+
+  async function handleDriverMarkDeliveredAndNext(order: Order) {
+    try {
+      await apiRequest(`/api/admin/orders/${order.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "delivered" }),
+      });
+      await onRefresh();
+      if (
+        computedSummary &&
+        driverStopPos < computedSummary.stopFees.length - 1
+      ) {
+        setDriverStopPos((p) => p + 1);
+        notify(`✅ ${order.customerName} entregue! Avançando p/ próxima parada.`);
+      } else {
+        notify(`🏁 Última parada (${order.customerName}) entregue! Rota concluída!`);
+      }
+    } catch (err: any) {
+      notify(err?.message || "Erro ao registrar entrega.", "error");
     }
   }
 
@@ -652,7 +888,6 @@ export function DeliveryRoutesTab({
   }
 
   function handleSendWhatsAppWithAppliedOrTypedFee(order: Order) {
-    // Use typed fee preview if not applied yet, or warn/apply automatically!
     const typedStr = customFeesByOrder[order.id];
     const typedFee =
       typedStr !== undefined ? parseDecimalInput(typedStr) : null;
@@ -662,7 +897,6 @@ export function DeliveryRoutesTab({
         ? { ...order, deliveryFee: roundCurrency(typedFee) }
         : order;
 
-    // Also persist the typed fee if it differed so DB and WhatsApp bill match 100%!
     if (typedFee !== null && Math.abs(typedFee - order.deliveryFee) >= 0.01) {
       apiRequest("/api/admin/routes/apply-fees", {
         method: "POST",
@@ -740,37 +974,268 @@ export function DeliveryRoutesTab({
   }, [computedSummary, customFeesByOrder]);
 
   const googleMapsUrl = buildFullGoogleMapsRouteUrl();
+  const learnedNeighList = state.neighborhoodFees || [];
+  const pendingInShiftCount = visibleDeliveryOrders.filter(
+    (o) => o.status !== "delivered"
+  ).length;
+  const tripCap = Math.max(1, Math.round(parseDecimalInput(tripCapacityStr) ?? 5));
+  const totalTripsCount = Math.ceil(pendingInShiftCount / tripCap);
 
   return (
     <div className="space-y-5">
-      {/* 1. HEADER + VEHICLE, GASOLINE & HONEST FEE CONFIG */}
+      {/* 1. HEADER + ACTION SHORTCUTS (QUICK QUOTE & NEIGHBORHOOD TABLE) */}
       <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-2xl bg-brand-leaf text-white flex items-center justify-center shrink-0 shadow-xs">
               <Route size={20} />
             </div>
             <div>
               <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-900">
-                Roteirizador de Entregas & Taxa Justa
+                Roteirizador de Entregas, ETA & Taxa Justa
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Veja a melhor ordem de paradas, a distância entre cada entrega e
-                calcule uma taxa honesta pelo consumo real do seu carro — já
-                incluída na conta do WhatsApp.
+                Melhor rota real, distância entre paradas, previsão de chegada,
+                modo motorista, guia do porta-malas e taxa honesta no WhatsApp.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSaveVehicleSettings}
-            className="self-end sm:self-auto h-9 px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition"
-          >
-            <Save size={14} className="text-brand-leaf" />
-            Salvar Dados do Carro
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowQuickQuote((v) => !v)}
+              className={`h-9 px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition ${
+                showQuickQuote
+                  ? "bg-amber-500 text-white border-amber-500"
+                  : "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
+              }`}
+            >
+              <Zap size={14} />
+              Cotar Frete Avulso
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowNeighTable((v) => !v)}
+              className={`h-9 px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition ${
+                showNeighTable
+                  ? "bg-brand-leaf text-white border-brand-leaf"
+                  : "border-slate-200 hover:bg-slate-50 text-slate-700"
+              }`}
+            >
+              <MapPin size={14} className="text-brand-leaf" />
+              Tabela Bairros ({learnedNeighList.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveVehicleSettings}
+              className="h-9 px-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-extrabold flex items-center gap-1.5 transition"
+            >
+              <Save size={14} className="text-brand-leaf" />
+              Salvar Padrões
+            </button>
+          </div>
         </div>
+
+        {/* COLLAPSIBLE: QUICK STANDALONE FREIGHT QUOTE SIMULATOR */}
+        {showQuickQuote && (
+          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-extrabold text-sm text-amber-950 flex items-center gap-1.5">
+                  <Zap size={15} className="text-amber-600" />
+                  Simulador Rápido de Frete p/ Cliente no WhatsApp
+                </h3>
+                <p className="text-xs text-amber-900/80">
+                  Cliente perguntou quanto custa a entrega antes de pedir? Digite
+                  a rua, CEP ou bairro abaixo (ou pergunte na Bibi IA!).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuickQuote(false)}
+                className="p-1 rounded-lg text-amber-900 hover:bg-amber-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleRunQuickQuote}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+            >
+              <input
+                type="text"
+                value={quoteAddr}
+                onChange={(e) => setQuoteAddr(e.target.value)}
+                placeholder="Rua, Número ou CEP (ex: Rua Padre Valdevino, 500)"
+                className="sm:col-span-6 h-10 px-3 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
+              />
+              <input
+                type="text"
+                value={quoteNeigh}
+                onChange={(e) => setQuoteNeigh(e.target.value)}
+                placeholder="Bairro (ex: Aldeota)"
+                className="sm:col-span-3 h-10 px-3 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
+              />
+              <button
+                type="submit"
+                disabled={quoting}
+                className="sm:col-span-3 h-10 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+              >
+                {quoting ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" /> Calculando...
+                  </>
+                ) : (
+                  <>
+                    <Calculator size={14} /> Calcular Frete
+                  </>
+                )}
+              </button>
+            </form>
+
+            {quoteResult && (
+              <div className="rounded-xl bg-white border border-amber-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-900">
+                    📍 {quoteResult.resolvedDisplayName}
+                  </p>
+                  <p className="text-slate-600 font-mono">
+                    Distância:{" "}
+                    <strong>
+                      {quoteResult.oneWayKm.toFixed(2).replace(".", ",")} km
+                    </strong>{" "}
+                    (~{quoteResult.oneWayMin} min) · Gasolina ida/volta:{" "}
+                    <strong>
+                      {formatCurrency(quoteResult.fuelCostRoundTripBRL)}
+                    </strong>
+                  </p>
+                  <p className="text-sm font-extrabold text-brand-leaf">
+                    Taxa Sugerida Honesta:{" "}
+                    {formatCurrency(quoteResult.suggestedFeeBRL)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(quoteResult.whatsappQuoteText);
+                    notify("Resposta pronta para o cliente copiada!");
+                  }}
+                  className="h-9 px-3.5 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+                >
+                  <Copy size={13} />
+                  Copiar Resposta p/ WhatsApp
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* COLLAPSIBLE: LEARNED NEIGHBORHOOD TABLE + FREE DELIVERY MAX KM */}
+        {showNeighTable && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display font-extrabold text-sm text-emerald-950">
+                  🏘️ Tabela Automática de Frete por Bairro (Cardápio Online)
+                </h3>
+                <p className="text-emerald-900/80">
+                  Sempre que você calcula rotas, o sistema aprende a distância e
+                  a taxa média de cada bairro para preencher sozinho quando o
+                  cliente faz pedido no link! Você também pode fixar valores
+                  abaixo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNeighTable(false)}
+                className="p-1 rounded-lg text-emerald-900 hover:bg-emerald-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveNeighborhoodRule}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+            >
+              <input
+                type="text"
+                value={newNeighName}
+                onChange={(e) => setNewNeighName(e.target.value)}
+                placeholder="Nome do Bairro (ex: Conjunto Ceará)"
+                className="sm:col-span-5 h-9 px-3 rounded-xl border border-emerald-300 bg-white text-xs font-semibold"
+              />
+              <input
+                type="text"
+                inputMode="decimal"
+                value={newNeighKm}
+                onChange={(e) => setNewNeighKm(e.target.value)}
+                placeholder="Km médio (opc.)"
+                className="sm:col-span-3 h-9 px-3 rounded-xl border border-emerald-300 bg-white text-xs font-mono"
+              />
+              <input
+                type="text"
+                inputMode="decimal"
+                value={newNeighFee}
+                onChange={(e) => setNewNeighFee(e.target.value)}
+                placeholder="Taxa R$ (ex: 5,00)"
+                className="sm:col-span-2 h-9 px-3 rounded-xl border border-emerald-300 bg-white text-xs font-mono font-bold"
+              />
+              <button
+                type="submit"
+                className="sm:col-span-2 h-9 px-3 rounded-xl bg-brand-leaf text-white font-extrabold flex items-center justify-center gap-1"
+              >
+                <Plus size={13} /> Fixar
+              </button>
+            </form>
+
+            {learnedNeighList.length === 0 ? (
+              <p className="text-slate-500 italic">
+                Nenhum bairro aprendido ainda — calcule sua primeira rota ou fixe
+                um bairro acima!
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto">
+                {learnedNeighList.map((n) => (
+                  <div
+                    key={n.key}
+                    className="rounded-xl bg-white border border-emerald-200/80 px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-900 block truncate">
+                        {n.neighborhood}
+                        {n.manualOverride && (
+                          <span className="ml-1 text-[9px] px-1 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                            Fixado
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        ~{n.avgKm.toFixed(1).replace(".", ",")} km →{" "}
+                        <strong className="text-brand-leaf">
+                          {formatCurrency(n.suggestedFee)}
+                        </strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNeighborhoodRule(n.key)}
+                      className="p-1 text-slate-400 hover:text-rose-600"
+                      title="Remover bairro"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Origin + City + Car Consumption + Gasoline Price */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50/90 p-3.5 rounded-2xl border border-slate-200/70">
@@ -829,112 +1294,151 @@ export function DeliveryRoutesTab({
           </div>
         </div>
 
-        {/* Fairness Formula Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        {/* ETA Departure Clock + Fairness Formula + Free Delivery Max Km */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 items-end">
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Regra de Divisão Honesta da Taxa
+              🕒 Horário de Saída
             </label>
-            <select
-              value={splitMode}
-              onChange={(e) => setSplitMode(e.target.value as FeeSplitMode)}
-              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
-            >
-              <option value="proportional">
-                Proporcional à distância (Rateia rota real)
-              </option>
-              <option value="direct">
-                Individual por cliente (Base ↔ Casa dele)
-              </option>
-              <option value="equal">
-                Divisão igual entre as paradas
-              </option>
-            </select>
+            <input
+              type="time"
+              value={departureTime}
+              onChange={(e) => setDepartureTime(e.target.value)}
+              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-extrabold text-slate-900"
+            />
           </div>
 
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Adicional fixo p/ entrega (R$ desgaste/tempo)
+              ⏱️ Min. na porta/cliente
             </label>
             <input
               type="text"
-              inputMode="decimal"
-              value={extraPerStopStr}
-              onChange={(e) => setExtraPerStopStr(e.target.value)}
-              placeholder="0,00 (só gasolina)"
+              inputMode="numeric"
+              value={avgStopMinStr}
+              onChange={(e) => setAvgStopMinStr(e.target.value)}
+              placeholder="4"
               className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800"
             />
           </div>
 
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Arredondamento da Taxa
+              Divisão Honesta da Taxa
+            </label>
+            <select
+              value={splitMode}
+              onChange={(e) => setSplitMode(e.target.value as FeeSplitMode)}
+              className="w-full h-10 px-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+            >
+              <option value="proportional">Proporcional (Rota real)</option>
+              <option value="direct">Individual (Base ↔ Casa)</option>
+              <option value="equal">Divisão igual</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              Adicional fixo/parada (R$)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={extraPerStopStr}
+              onChange={(e) => setExtraPerStopStr(e.target.value)}
+              placeholder="0,00"
+              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              Arredondamento
             </label>
             <select
               value={roundingMode}
               onChange={(e) =>
                 setRoundingMode(e.target.value as FeeRoundingMode)
               }
-              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+              className="w-full h-10 px-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
             >
-              <option value="0.5">De R$ 0,50 em R$ 0,50 (ex: R$ 4,50)</option>
-              <option value="1">Inteiro R$ 1,00 (ex: R$ 5,00)</option>
-              <option value="exact">Centavos exatos (ex: R$ 4,37)</option>
+              <option value="0.5">Múltiplos R$ 0,50</option>
+              <option value="1">Inteiro R$ 1,00</option>
+              <option value="exact">Centavos exatos</option>
             </select>
           </div>
 
-          <div className="flex flex-col justify-between gap-1.5 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2">
-            <label className="inline-flex items-center gap-2 text-xs font-extrabold text-emerald-950 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={includeReturn}
-                onChange={(e) => setIncludeReturn(e.target.checked)}
-                className="rounded text-brand-leaf focus:ring-brand-leaf"
-              />
-              <span>Incluir volta p/ casa</span>
+          <div>
+            <label
+              className="block text-[11px] font-bold text-slate-600 mb-1"
+              title="Se houver frete grátis acima de R$ X, limita a gratuidade total até esse raio em km; acima disso cobra só o excedente!"
+            >
+              Raio Máx. Frete Grátis (km)
             </label>
-            <span className="text-[11px] font-mono text-emerald-800">
-              Custo puro carro: <strong>{formatCurrency(pureFuelCostPerKm)}/km</strong>
-            </span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={freeMaxKmStr}
+              onChange={(e) => setFreeMaxKmStr(e.target.value)}
+              placeholder="Sem limite (ex: 5)"
+              className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800"
+            />
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2 text-xs">
+          <label className="inline-flex items-center gap-2 font-extrabold text-emerald-950 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeReturn}
+              onChange={(e) => setIncludeReturn(e.target.checked)}
+              className="rounded text-brand-leaf focus:ring-brand-leaf"
+            />
+            <span>Incluir retorno para a base no cálculo da rota e gasolina</span>
+          </label>
+          <span className="font-mono text-emerald-900">
+            Custo puro do carro:{" "}
+            <strong>{formatCurrency(pureFuelCostPerKm)}/km</strong>
+          </span>
         </div>
       </div>
 
-      {/* 2. SELECT DELIVERY ORDERS FOR THIS TRIP */}
+      {/* 2. SHIFT FILTER + MULTI-TRIP SPLITTER + DELIVERY ORDERS */}
       <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900">
-              Entregas a Domicílio desta Feira ({deliveryOrders.length})
+              Entregas a Domicílio ({visibleDeliveryOrders.length} de{" "}
+              {deliveryOrders.length})
             </h3>
             <p className="text-xs text-slate-500">
-              Marque quais entregas entrarão nesta saída de carro e clique em{" "}
-              <strong>Calcular Melhor Rota</strong>.
+              Filtre por turno (Manhã/Tarde/Noite) ou divida em viagens conforme
+              a capacidade do carro.
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {deliveryOrders.length > 0 && (
+            {visibleDeliveryOrders.length > 0 && (
               <button
                 type="button"
                 onClick={() =>
                   setSelectedOrderIds(
-                    selectedOrderIds.length === deliveryOrders.length
+                    selectedOrderIds.length === visibleDeliveryOrders.length
                       ? []
-                      : deliveryOrders.map((o) => o.id)
+                      : visibleDeliveryOrders.map((o) => o.id)
                   )
                 }
                 className="h-10 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700"
               >
-                {selectedOrderIds.length === deliveryOrders.length
-                  ? "Desmarcar todos"
-                  : "Selecionar todos"}
+                {selectedOrderIds.length === visibleDeliveryOrders.length
+                  ? "Desmarcar"
+                  : "Marcar turno"}
               </button>
             )}
 
             <button
               type="button"
-              disabled={calculating || deliveryOrders.length === 0}
+              disabled={calculating || selectedOrderIds.length === 0}
               onClick={handleCalculateOptimalRoute}
               className="h-10 px-4 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow-xs disabled:opacity-50 cursor-pointer transition"
             >
@@ -946,28 +1450,95 @@ export function DeliveryRoutesTab({
               ) : (
                 <>
                   <Sparkles size={16} />
-                  <span>
-                    Calcular Melhor Rota ({selectedOrderIds.length})
-                  </span>
+                  <span>Calcular Melhor Rota ({selectedOrderIds.length})</span>
                 </>
               )}
             </button>
           </div>
         </div>
 
-        {deliveryOrders.length === 0 ? (
+        {/* Shift Filter Pills + Multi-Trip Batch Selector */}
+        {deliveryOrders.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(["all", ...DELIVERY_SHIFTS] as const).map((sh) => {
+                const count =
+                  sh === "all"
+                    ? deliveryOrders.length
+                    : deliveryOrders.filter(
+                        (o) => (o.deliveryShift || "any") === sh
+                      ).length;
+                return (
+                  <button
+                    key={sh}
+                    type="button"
+                    onClick={() => {
+                      setShiftFilter(sh);
+                      const nextOrders =
+                        sh === "all"
+                          ? deliveryOrders
+                          : deliveryOrders.filter(
+                              (o) => (o.deliveryShift || "any") === sh
+                            );
+                      setSelectedOrderIds(
+                        nextOrders
+                          .filter((o) => o.status !== "delivered")
+                          .map((o) => o.id)
+                      );
+                    }}
+                    className={`px-3 py-1.5 rounded-full text-xs font-extrabold shrink-0 transition ${
+                      shiftFilter === sh
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {sh === "all" ? "Todos os Turnos" : DELIVERY_SHIFT_LABELS[sh]}{" "}
+                    ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {pendingInShiftCount > 2 && (
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                <span className="text-slate-500 font-bold">
+                  Cabem no carro:
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={tripCapacityStr}
+                  onChange={(e) => setTripCapacityStr(e.target.value)}
+                  className="w-12 h-8 px-2 rounded-lg border border-slate-300 text-center font-mono font-bold"
+                />
+                {Array.from({ length: totalTripsCount }, (_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSelectBatchTrip(idx)}
+                    className="h-8 px-2.5 rounded-lg bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-900 font-extrabold text-[11px]"
+                  >
+                    Viagem {idx + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {visibleDeliveryOrders.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs sm:text-sm text-slate-500">
-            Nenhum pedido marcado como <strong>Entrega a domicílio</strong>{" "}
-            nesta feira ainda.
+            Nenhuma entrega encontrada neste turno.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {deliveryOrders.map((ord) => {
+            {visibleDeliveryOrders.map((ord) => {
               const checked = selectedOrderIds.includes(ord.id);
               const missingAddr =
                 !ord.address.trim() && !ord.neighborhood.trim();
               const isEditingAddr = editingAddrOrderId === ord.id;
               const ordTotals = computeOrderTotals(ord, avgCostByFruitId);
+              const fragility = summarizeOrderFragility(ord.items);
 
               return (
                 <div
@@ -996,8 +1567,17 @@ export function DeliveryRoutesTab({
                               Já entregue
                             </span>
                           )}
+                          {fragility.hasThermal ? (
+                            <span className="text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-sky-100 text-sky-900">
+                              ❄️ Térmica
+                            </span>
+                          ) : fragility.hasFragile ? (
+                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-100 text-amber-900">
+                              🍓 Frágil
+                            </span>
+                          ) : null}
                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-white border border-slate-200 text-slate-700">
-                            Taxa atual: {formatCurrency(ord.deliveryFee)}
+                            Taxa: {formatCurrency(ord.deliveryFee)}
                           </span>
                         </div>
                         {missingAddr ? (
@@ -1017,20 +1597,38 @@ export function DeliveryRoutesTab({
                       </div>
                     </label>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingAddrOrderId(
-                          isEditingAddr ? null : ord.id
-                        );
-                        setEditAddrText(ord.address || "");
-                        setEditNeighText(ord.neighborhood || "");
-                      }}
-                      title="Editar endereço deste pedido"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-brand-leaf hover:bg-white shrink-0"
-                    >
-                      <Pencil size={14} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <select
+                        value={ord.deliveryShift || "any"}
+                        onChange={(e) =>
+                          handleChangeOrderShift(
+                            ord.id,
+                            e.target.value as DeliveryShift
+                          )
+                        }
+                        title="Turno preferencial de entrega"
+                        className="h-7 px-1.5 rounded-lg border border-slate-200 bg-white text-[10px] font-bold text-slate-700"
+                      >
+                        {DELIVERY_SHIFTS.map((s) => (
+                          <option key={s} value={s}>
+                            {DELIVERY_SHIFT_LABELS[s]}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAddrOrderId(isEditingAddr ? null : ord.id);
+                          setEditAddrText(ord.address || "");
+                          setEditNeighText(ord.neighborhood || "");
+                        }}
+                        title="Editar endereço deste pedido"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-brand-leaf hover:bg-white"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                    </div>
                   </div>
 
                   {isEditingAddr && (
@@ -1040,7 +1638,7 @@ export function DeliveryRoutesTab({
                           type="text"
                           value={editAddrText}
                           onChange={(e) => setEditAddrText(e.target.value)}
-                          placeholder="Rua / Av. e Número ( ou CEP )"
+                          placeholder="Rua / Av. e Número (ou CEP)"
                           className="sm:col-span-2 h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
                         />
                         <input
@@ -1077,7 +1675,7 @@ export function DeliveryRoutesTab({
         )}
       </div>
 
-      {/* 3. UNRESOLVED ADDRESSES WARNING (IF ANY) */}
+      {/* 3. UNRESOLVED ADDRESSES WARNING */}
       {routeData && routeData.unresolvedStops.length > 0 && (
         <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 space-y-2">
           <div className="flex items-center gap-2 text-amber-950 font-extrabold text-xs sm:text-sm">
@@ -1093,8 +1691,7 @@ export function DeliveryRoutesTab({
           <ul className="space-y-1 text-xs text-amber-900 pl-6 list-disc">
             {routeData.unresolvedStops.map((u) => (
               <li key={u.orderId}>
-                <strong>{u.customerName}</strong> (
-                {u.address || "sem rua"}{" "}
+                <strong>{u.customerName}</strong> ({u.address || "sem rua"}{" "}
                 {u.neighborhood ? `· ${u.neighborhood}` : ""}) — {u.reason}{" "}
                 <em>
                   (Use o lápis acima para ajustar a rua/bairro ou colocar o CEP e
@@ -1106,7 +1703,7 @@ export function DeliveryRoutesTab({
         </div>
       )}
 
-      {/* 4. ROUTE DASHBOARD: KPIs + MAP + LEG-BY-LEG STOPS + APPLY FEES & WHATSAPP */}
+      {/* 4. ROUTE DASHBOARD: KPIs + DRIVER MODE + TRUNK GUIDE + MAP + STOPS */}
       {routeData && computedSummary && (
         <div className="space-y-4">
           {/* Route KPIs */}
@@ -1128,16 +1725,15 @@ export function DeliveryRoutesTab({
 
             <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
               <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>Tempo Estimado</span>
-                <Car size={15} className="text-sky-600" />
+                <span>Duração & Horário Fim</span>
+                <Clock size={15} className="text-sky-600" />
               </div>
               <div className="mt-1.5 font-mono text-xl sm:text-2xl font-extrabold text-slate-900">
-                ~{computedSummary.totalDurationMin} min
+                ~{computedSummary.totalTripWithStopsMin} min
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
-                {routeData.matrixSource === "osrm_road"
-                  ? "Trajeto real pelas ruas (OSRM)"
-                  : "Estimativa urbana por vias"}
+                Saída {departureTime || "—"} → Fim{" "}
+                <strong>{computedSummary.returnHomeEtaHHMM || "—"}</strong>
               </p>
             </div>
 
@@ -1161,7 +1757,6 @@ export function DeliveryRoutesTab({
                   disabled={loggingFuelExpense}
                   onClick={handleLogRouteFuelAsExpense}
                   className="text-[10px] font-extrabold text-brand-leaf hover:underline"
-                  title="Registrar esse valor de combustível nos gastos extras desta feira"
                 >
                   + Lançar gasto
                 </button>
@@ -1193,12 +1788,12 @@ export function DeliveryRoutesTab({
             </div>
           </div>
 
-          {/* Visual Map + Open Full Route in Google Maps */}
+          {/* Action Bar: Street Driver Mode + Trunk Loading Guide + Full Google Maps */}
           <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900">
-                  🗺️ Mapa da Melhor Rota ({activeFair.name})
+                  🗺️ Mapa & Ferramentas de Rua ({activeFair.name})
                 </h3>
                 <p className="text-xs text-slate-500">
                   Base: <strong>{routeData.nodes[0]?.resolvedDisplayName}</strong>
@@ -1206,6 +1801,41 @@ export function DeliveryRoutesTab({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstUndelivered = computedSummary.stopFees.findIndex(
+                      (sf) => {
+                        const o = deliveryOrders.find(
+                          (x) => x.id === sf.orderId
+                        );
+                        return o && o.status !== "delivered";
+                      }
+                    );
+                    setDriverStopPos(
+                      firstUndelivered >= 0 ? firstUndelivered : 0
+                    );
+                    setDriverModeOpen(true);
+                  }}
+                  className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition"
+                >
+                  <Compass size={14} className="text-brand-lime" />
+                  🚘 Abrir Modo Motorista na Rua
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTrunkGuide((v) => !v)}
+                  className={`h-9 px-3 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                    showTrunkGuide
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                  }`}
+                >
+                  <Box size={14} />
+                  📦 Guia do Porta-Malas
+                </button>
+
                 {manualStopOrder && (
                   <button
                     type="button"
@@ -1215,6 +1845,7 @@ export function DeliveryRoutesTab({
                     Voltar p/ Ordem Ótima
                   </button>
                 )}
+
                 {googleMapsUrl && (
                   <a
                     href={googleMapsUrl}
@@ -1223,34 +1854,114 @@ export function DeliveryRoutesTab({
                     className="h-9 px-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
                   >
                     <Navigation size={13} />
-                    Abrir Rota Completa no Google Maps (GPS)
+                    Google Maps (Rota Toda)
                     <ExternalLink size={12} />
                   </a>
                 )}
               </div>
             </div>
 
+            {/* COLLAPSIBLE: TRUNK LOADING GUIDE (REVERSE LIFO + THERMAL/FRAGILE ALERTS) */}
+            {showTrunkGuide && (
+              <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-display font-extrabold text-sm text-amber-950">
+                      📦 Ordem para Arrumar o Carro (Do Fundo p/ Porta)
+                    </h4>
+                    <p className="text-amber-900/80">
+                      Coloque primeiro no fundo as últimas entregas e deixe na
+                      frente as primeiras paradas. Itens frágeis/cortados vão por
+                      cima ou na caixa térmica!
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTrunkGuide(false)}
+                    className="p-1 rounded-lg text-amber-900 hover:bg-amber-100"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {[...computedSummary.stopFees]
+                    .reverse()
+                    .map((sf, loadStepIdx) => {
+                      const ord = deliveryOrders.find(
+                        (o) => o.id === sf.orderId
+                      );
+                      if (!ord) return null;
+                      const fragility = summarizeOrderFragility(ord.items);
+                      const activeItemsCount = ord.items.filter(
+                        (i) => !i.outOfStock
+                      ).length;
+                      const totalStops = computedSummary.stopFees.length;
+                      const positionHint =
+                        sf.stopNumber === 1
+                          ? "🚪 Deixar bem na porta / banco (1ª a sair!)"
+                          : sf.stopNumber === totalStops
+                          ? "🧱 Colocar primeiro no fundo (última entrega)"
+                          : `📦 Carregar em ${loadStepIdx + 1}º lugar`;
+
+                      return (
+                        <div
+                          key={sf.orderId}
+                          className="rounded-xl bg-white border border-amber-200 p-3 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">
+                              {positionHint}
+                            </span>
+                            <span className="px-2 py-0.2 rounded-full bg-brand-red text-white font-mono text-[10px] font-extrabold">
+                              Parada #{sf.stopNumber}
+                            </span>
+                          </div>
+                          <p className="font-extrabold text-slate-900 text-xs sm:text-sm">
+                            {ord.customerName}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {activeItemsCount}{" "}
+                            {activeItemsCount === 1 ? "item" : "itens"} na sacola
+                          </p>
+                          {fragility.hasThermal && (
+                            <p className="text-[11px] font-extrabold text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-2 py-1 flex items-center gap-1">
+                              <Snowflake size={12} /> Caixa Térmica:{" "}
+                              {fragility.flaggedNames.join(", ")}
+                            </p>
+                          )}
+                          {!fragility.hasThermal && fragility.hasFragile && (
+                            <p className="text-[11px] font-bold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                              🍓 Cuidado p/ não amassar:{" "}
+                              {fragility.flaggedNames.join(", ")}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
             <RouteOsmMap
               nodes={routeData.nodes}
               orderedStopIndices={activeOrderedStopIndices}
-              polylineCoords={
-                manualStopOrder ? [] : routeData.polylineCoords
-              }
+              polylineCoords={manualStopOrder ? [] : routeData.polylineCoords}
               includeReturn={includeReturn}
             />
           </div>
 
-          {/* LEG-BY-LEG SEQUENCE + FAIR FEE APPLY + WHATSAPP */}
+          {/* LEG-BY-LEG SEQUENCE + ETA + ON MY WAY + FAIR FEE APPLY + WHATSAPP */}
           <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div>
                 <h3 className="font-display text-base font-extrabold text-slate-900">
-                  Ordem das Entregas, Distância Entre Elas & Taxa Justa
+                  Ordem das Entregas, Distância Entre Elas, ETA & Taxa Justa
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Ajuste qualquer taxa se desejar e clique em{" "}
-                  <strong>Aplicar Todas as Taxas nos Pedidos</strong> — a conta
-                  do WhatsApp já sairá com o valor atualizado!
+                  Clique em <strong>Aplicar Todas as Taxas</strong> para gravar
+                  nos pedidos, e use <strong>🚗 Avisar que saí</strong> ou{" "}
+                  <strong>Enviar Conta + Taxa</strong> em 1 toque!
                 </p>
               </div>
 
@@ -1280,16 +1991,23 @@ export function DeliveryRoutesTab({
             </div>
 
             {/* Starting Base Pill */}
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white text-xs">
-              <span className="text-base">🏠</span>
-              <div className="min-w-0">
-                <strong className="block">
-                  Saída: Base da Feira da Bibi
-                </strong>
-                <span className="text-slate-300 text-[11px]">
-                  {routeData.nodes[0]?.address}
-                </span>
+            <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-base">🏠</span>
+                <div className="min-w-0">
+                  <strong className="block">
+                    Saída: Base da Feira da Bibi
+                  </strong>
+                  <span className="text-slate-300 text-[11px]">
+                    {routeData.nodes[0]?.address}
+                  </span>
+                </div>
               </div>
+              {departureTime && (
+                <span className="px-2.5 py-1 rounded-lg bg-white/15 font-mono font-extrabold shrink-0">
+                  🕒 Partida {departureTime}
+                </span>
+              )}
             </div>
 
             {/* Stop Cards */}
@@ -1310,15 +2028,13 @@ export function DeliveryRoutesTab({
                   avgCostByFruitId
                 );
 
-                const freeMin = state.settings.freeDeliveryMinOrder;
-                const qualifiesFree =
-                  freeMin !== null &&
-                  freeMin > 0 &&
-                  previewTotals.itemsSubtotal >= freeMin;
+                const fragility = summarizeOrderFragility(order.items);
+                const wazeUrl = `https://waze.com/ul?ll=${node.lat},${node.lon}&navigate=yes`;
+                const gmapsStopUrl = `https://www.google.com/maps/dir/?api=1&destination=${node.lat},${node.lon}&travelmode=driving`;
 
                 return (
                   <div key={sf.orderId} className="space-y-1.5">
-                    {/*Connector Leg Pill: Distance from previous stop to this stop! */}
+                    {/* Connector Leg Pill */}
                     <div className="ml-4 pl-3 border-l-2 border-dashed border-emerald-400 py-1 flex flex-wrap items-center gap-2 text-[11px]">
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 font-extrabold font-mono">
                         🚗 +{sf.legFromPrevKm.toFixed(2).replace(".", ",")} km
@@ -1347,18 +2063,28 @@ export function DeliveryRoutesTab({
                               <h4 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
                                 {order.customerName}
                               </h4>
-                              {node.precision === "neighborhood" && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                                  📍 Posição aproximada pelo bairro
+                              {sf.etaHHMM && (
+                                <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-sky-100 text-sky-900">
+                                  🕒 Chegada ~{sf.etaHHMM}
+                                </span>
+                              )}
+                              {order.status === "delivered" && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-brand-leaf text-white">
+                                  Entregue ✓
+                                </span>
+                              )}
+                              {fragility.hasThermal && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900">
+                                  ❄️ Térmica
                                 </span>
                               )}
                               {feeIsAppliedOnOrder ? (
                                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                                  ✓ Taxa salva no pedido ({formatCurrency(order.deliveryFee)})
+                                  ✓ Taxa salva ({formatCurrency(order.deliveryFee)})
                                 </span>
                               ) : (
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                                  Taxa atual no pedido: {formatCurrency(order.deliveryFee)}
+                                  Taxa atual: {formatCurrency(order.deliveryFee)}
                                 </span>
                               )}
                             </div>
@@ -1370,7 +2096,7 @@ export function DeliveryRoutesTab({
                                 : ""}
                             </p>
                             <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                              Distância direta da base:{" "}
+                              Direto da base:{" "}
                               <strong>
                                 {sf.directFromOriginKm
                                   .toFixed(2)
@@ -1381,22 +2107,17 @@ export function DeliveryRoutesTab({
                               <strong>
                                 {formatCurrency(sf.allocatedFuelCostBRL)}
                               </strong>
-                              {sf.extraStopCostBRL > 0
-                                ? ` + R$ ${sf.extraStopCostBRL
-                                    .toFixed(2)
-                                    .replace(".", ",")} fixo`
-                                : ""}
                             </p>
                           </div>
                         </div>
 
-                        {/* Reorder Up/Down + Single Stop GPS */}
-                        <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                        {/* Reorder + Waze + Google Maps */}
+                        <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0 flex-wrap">
                           <button
                             type="button"
                             disabled={posIdx === 0}
                             onClick={() => moveStopInSequence(posIdx, -1)}
-                            title="Subir na ordem de entrega"
+                            title="Subir na ordem"
                             className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 flex items-center justify-center disabled:opacity-35"
                           >
                             <ArrowUp size={14} />
@@ -1407,24 +2128,32 @@ export function DeliveryRoutesTab({
                               posIdx === computedSummary.stopFees.length - 1
                             }
                             onClick={() => moveStopInSequence(posIdx, 1)}
-                            title="Descer na ordem de entrega"
+                            title="Descer na ordem"
                             className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 flex items-center justify-center disabled:opacity-35"
                           >
                             <ArrowDown size={14} />
                           </button>
                           <a
-                            href={`https://www.google.com/maps/dir/?api=1&destination=${node.lat},${node.lon}&travelmode=driving`}
+                            href={wazeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="h-8 px-2.5 rounded-lg border border-cyan-300 bg-cyan-50 hover:bg-cyan-100 text-cyan-900 text-[11px] font-extrabold inline-flex items-center gap-1"
+                          >
+                            🧭 Waze
+                          </a>
+                          <a
+                            href={gmapsStopUrl}
                             target="_blank"
                             rel="noreferrer"
                             className="h-8 px-2.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-extrabold inline-flex items-center gap-1"
                           >
-                            <MapPin size={12} /> GPS
+                            <MapPin size={12} /> Maps
                           </a>
                         </div>
                       </div>
 
-                      {/* Fee Input + Apply + Send WhatsApp Bill */}
-                      <div className="pt-2.5 border-t border-slate-200/80 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      {/* Fee Input + On My Way ETA + Send WhatsApp Bill */}
+                      <div className="pt-2.5 border-t border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <div>
                             <label className="block text-[10px] font-extrabold text-slate-600 uppercase">
@@ -1450,7 +2179,7 @@ export function DeliveryRoutesTab({
                                   onClick={() => handleApplyAllFees(sf.orderId)}
                                   className="h-9 px-3 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold"
                                 >
-                                  Salvar Taxa
+                                  Salvar
                                 </button>
                               )}
                             </div>
@@ -1466,23 +2195,33 @@ export function DeliveryRoutesTab({
                                 (exato {formatCurrency(sf.rawSuggestedFeeBRL)})
                               </span>
                             </div>
-                            {qualifiesFree && (
-                              <div className="text-emerald-700 font-bold">
-                                🎁 Atingiu pedido mínimo p/ frete grátis (
-                                {formatCurrency(freeMin!)})
-                              </div>
-                            )}
                             <div className="font-mono text-slate-800">
                               Frutas {formatCurrency(previewTotals.itemsSubtotal)}{" "}
                               + Taxa {formatCurrency(typedFeeVal)} ={" "}
                               <strong>
-                                Conta Total {formatCurrency(previewTotals.total)}
+                                Total {formatCurrency(previewTotals.total)}
                               </strong>
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSendOnMyWayWhatsApp(
+                                order,
+                                sf.stopNumber,
+                                sf.etaHHMM
+                              )
+                            }
+                            className="h-9 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-xs font-extrabold flex items-center gap-1.5"
+                            title="Avisar cliente que você saiu para entrega com horário previsto"
+                          >
+                            <Car size={13} />
+                            Avisar que saí {sf.etaHHMM ? `(~${sf.etaHHMM})` : ""}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleCopyBillWithFee(order)}
@@ -1504,7 +2243,7 @@ export function DeliveryRoutesTab({
                             className="h-9 px-3.5 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-2xs"
                           >
                             <Send size={13} />
-                            Enviar Conta + Taxa no WhatsApp
+                            Conta + Taxa WhatsApp
                           </button>
                         </div>
                       </div>
@@ -1513,9 +2252,10 @@ export function DeliveryRoutesTab({
                 );
               })}
 
-              {/* Return Leg to Base (if includeReturn is checked) */}
+              {/* Return Leg to Base */}
               {includeReturn &&
-                computedSummary.legs.some((l) => l.isReturnLeg) && (() => {
+                computedSummary.legs.some((l) => l.isReturnLeg) &&
+                (() => {
                   const retLeg = computedSummary.legs.find(
                     (l) => l.isReturnLeg
                   )!;
@@ -1533,9 +2273,13 @@ export function DeliveryRoutesTab({
                           </strong>
                         </span>
                       </div>
-                      <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold">
-                        <span>🏁</span>
-                        <span>Chegada de volta à Base da Feira da Bibi</span>
+                      <div className="flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-2xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold">
+                        <span>🏁 Chegada de volta à Base da Feira da Bibi</span>
+                        {computedSummary.returnHomeEtaHHMM && (
+                          <span className="font-mono font-extrabold">
+                            ~{computedSummary.returnHomeEtaHHMM}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );
@@ -1544,6 +2288,246 @@ export function DeliveryRoutesTab({
           </div>
         </div>
       )}
+
+      {/* 5. FULL-SCREEN STREET DRIVER HUD MODAL ("MODO MOTORISTA NA RUA") */}
+      {driverModeOpen &&
+        routeData &&
+        computedSummary &&
+        computedSummary.stopFees[driverStopPos] &&
+        (() => {
+          const sf = computedSummary.stopFees[driverStopPos];
+          const node = routeData.nodes[sf.nodeIndex];
+          const order = deliveryOrders.find((o) => o.id === sf.orderId);
+          if (!node || !order) return null;
+
+          const totals = computeOrderTotals(order, avgCostByFruitId);
+          const fragility = summarizeOrderFragility(order.items);
+          const wazeUrl = `https://waze.com/ul?ll=${node.lat},${node.lon}&navigate=yes`;
+          const gmapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${node.lat},${node.lon}&travelmode=driving`;
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-950/95 text-white flex flex-col justify-between p-4 sm:p-6 overflow-y-auto">
+              {/* Top Bar */}
+              <div className="max-w-lg w-full mx-auto space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 rounded-full bg-brand-red text-white font-mono text-xs font-extrabold">
+                      Parada {driverStopPos + 1} de{" "}
+                      {computedSummary.stopFees.length}
+                    </span>
+                    {sf.etaHHMM && (
+                      <span className="px-2.5 py-1 rounded-full bg-white/10 text-sky-300 font-mono text-xs font-bold">
+                        🕒 ~{sf.etaHHMM}
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDriverModeOpen(false)}
+                    className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-extrabold flex items-center gap-1"
+                  >
+                    <X size={15} /> Sair do Modo Rua
+                  </button>
+                </div>
+
+                {/* Prev / Next Stop Switcher */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={driverStopPos === 0}
+                    onClick={() => setDriverStopPos((p) => Math.max(0, p - 1))}
+                    className="h-10 px-3 rounded-xl bg-white/10 disabled:opacity-30 text-xs font-bold flex items-center gap-1"
+                  >
+                    <ChevronLeft size={16} /> Anterior
+                  </button>
+                  <span className="text-xs font-mono text-slate-300">
+                    +{sf.legFromPrevKm.toFixed(1).replace(".", ",")} km (~
+                    {sf.legFromPrevMin} min deste trecho)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      driverStopPos >= computedSummary.stopFees.length - 1
+                    }
+                    onClick={() =>
+                      setDriverStopPos((p) =>
+                        Math.min(computedSummary.stopFees.length - 1, p + 1)
+                      )
+                    }
+                    className="h-10 px-3 rounded-xl bg-white/10 disabled:opacity-30 text-xs font-bold flex items-center gap-1"
+                  >
+                    Próxima <ChevronRight size={16} />
+                  </button>
+                </div>
+
+                {/* Customer & Address Hero Card */}
+                <div className="rounded-3xl bg-white text-slate-900 p-5 space-y-3 shadow-2xl">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-xl font-extrabold text-slate-900">
+                        {order.customerName}
+                      </h3>
+                      <p className="text-sm font-semibold text-slate-700 mt-1">
+                        📍 {order.address}
+                        {order.neighborhood ? ` — ${order.neighborhood}` : ""}
+                      </p>
+                      {order.notes && (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 mt-2 font-semibold">
+                          📝 Obs: {order.notes}
+                        </p>
+                      )}
+                    </div>
+                    {order.status === "delivered" && (
+                      <span className="px-2.5 py-1 rounded-full bg-brand-leaf text-white text-xs font-extrabold shrink-0">
+                        Entregue ✓
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Big Payment Status Banner */}
+                  <div
+                    className={`rounded-2xl p-3.5 flex items-center justify-between gap-2 ${
+                      order.paymentStatus === "paid"
+                        ? "bg-emerald-100 border border-emerald-300 text-emerald-950"
+                        : "bg-amber-100 border-2 border-amber-400 text-amber-950"
+                    }`}
+                  >
+                    <div>
+                      <span className="text-[11px] font-extrabold uppercase block">
+                        {order.paymentStatus === "paid"
+                          ? "✅ Pedido já está Pago"
+                          : "💰 Falta Cobrar / Confirmar Pix"}
+                      </span>
+                      <strong className="font-mono text-lg font-extrabold">
+                        {formatCurrency(totals.total)}
+                      </strong>
+                      <span className="text-xs block">
+                        (Frutas {formatCurrency(totals.itemsSubtotal)} + Frete{" "}
+                        {formatCurrency(totals.deliveryFee)})
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDriverMarkPaid(order)}
+                      className={`h-10 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1 ${
+                        order.paymentStatus === "paid"
+                          ? "bg-white text-emerald-900 border border-emerald-300"
+                          : "bg-slate-900 text-white"
+                      }`}
+                    >
+                      <DollarSign size={14} />
+                      {order.paymentStatus === "paid"
+                        ? "Desfazer Pago"
+                        : "Marcar Pago ✓"}
+                    </button>
+                  </div>
+
+                  {/* Thermal / Fragile Alert */}
+                  {(fragility.hasThermal || fragility.hasFragile) && (
+                    <div className="rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-xs font-extrabold text-sky-950 flex items-center gap-2">
+                      <Snowflake size={16} className="text-sky-600 shrink-0" />
+                      <span>
+                        Lembrar da Caixa Térmica / Frágeis:{" "}
+                        {fragility.flaggedNames.join(", ")}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Bag Contents */}
+                  <div className="pt-2 border-t border-slate-100 space-y-1">
+                    <span className="text-[11px] font-extrabold uppercase text-slate-400">
+                      Conferência da Sacola ({order.items.length} itens):
+                    </span>
+                    <div className="max-h-36 overflow-y-auto space-y-1 text-xs">
+                      {order.items.map((it) => (
+                        <div
+                          key={it.id}
+                          className={`flex items-center justify-between ${
+                            it.outOfStock ? "line-through opacity-50" : ""
+                          }`}
+                        >
+                          <span className="font-semibold text-slate-800">
+                            {it.emoji} {it.fruitName}
+                          </span>
+                          <span className="font-mono text-slate-600">
+                            {it.outOfStock
+                              ? "Em falta"
+                              : `${it.actualQty ?? it.orderedQty} ${
+                                  SALE_UNIT_SHORT[
+                                    it.actualQty !== null
+                                      ? it.unit
+                                      : it.orderUnit || it.unit
+                                  ]
+                                }`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Big Navigation & WhatsApp Buttons */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <a
+                    href={wazeUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-12 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg"
+                  >
+                    🧭 Abrir no Waze
+                  </a>
+                  <a
+                    href={gmapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-12 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg"
+                  >
+                    🗺️ Google Maps
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSendOnMyWayWhatsApp(
+                        order,
+                        sf.stopNumber,
+                        sf.etaHHMM
+                      )
+                    }
+                    className="h-11 rounded-2xl bg-white/15 hover:bg-white/20 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    🚗 Avisar "Estou a caminho"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSendWhatsAppWithAppliedOrTypedFee(order)
+                    }
+                    className="h-11 rounded-2xl bg-white/15 hover:bg-white/20 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    📲 Enviar Conta + Pix
+                  </button>
+                </div>
+
+                {/* Giant Primary Complete Stop Button */}
+                <button
+                  type="button"
+                  onClick={() => handleDriverMarkDeliveredAndNext(order)}
+                  className="w-full h-14 rounded-2xl bg-[#1FAF5A] hover:bg-[#18984D] text-white font-display font-extrabold text-base flex items-center justify-center gap-2 shadow-xl cursor-pointer"
+                >
+                  <CheckCircle2 size={20} />
+                  {driverStopPos < computedSummary.stopFees.length - 1
+                    ? "Marcar Entregue e Ir p/ Próxima →"
+                    : "Marcar Última Entrega Concluída 🏁"}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }

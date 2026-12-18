@@ -20,6 +20,9 @@ import {
 } from "@/lib/api";
 import {
   computeOrderTotals,
+  DELIVERY_SHIFT_LABELS,
+  DELIVERY_SHIFTS,
+  DeliveryShift,
   FairCycle,
   getEffectiveItemQty,
   isPendingScaleWeight,
@@ -64,6 +67,7 @@ export function OrdersTab({
   const [customerPhone, setCustomerPhone] = useState("");
   const [orderType, setOrderType] = useState<"preorder" | "ready_stock">("preorder");
   const [fulfillmentType, setFulfillmentType] = useState<"delivery" | "pickup">("delivery");
+  const [deliveryShift, setDeliveryShift] = useState<DeliveryShift>("any");
   const [address, setAddress] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
   const [deliveryFeeStr, setDeliveryFeeStr] = useState(String(state.settings.defaultDeliveryFee));
@@ -119,6 +123,7 @@ export function OrdersTab({
     setCustomerPhone("");
     setOrderType(defaultType);
     setFulfillmentType("delivery");
+    setDeliveryShift("any");
     setAddress("");
     setNeighborhood("");
     setDeliveryFeeStr(String(state.settings.defaultDeliveryFee).replace(".", ","));
@@ -150,6 +155,7 @@ export function OrdersTab({
     setCustomerPhone(order.customerPhone);
     setOrderType(order.orderType);
     setFulfillmentType(order.fulfillmentType);
+    setDeliveryShift(order.deliveryShift || "any");
     setAddress(order.address);
     setNeighborhood(order.neighborhood);
     setDeliveryFeeStr(String(order.deliveryFee).replace(".", ","));
@@ -173,6 +179,14 @@ export function OrdersTab({
     setCustomerPhone(c.phone);
     setAddress(c.address);
     setNeighborhood(c.neighborhood);
+    if (c.neighborhood) {
+      const learned = state.neighborhoodFees?.find(
+        (n) => n.key === normalizeText(c.neighborhood)
+      );
+      if (learned) {
+        setDeliveryFeeStr(String(learned.suggestedFee).replace(".", ","));
+      }
+    }
     setDeliveryFeeStr(String(c.defaultDeliveryFee).replace(".", ","));
   };
 
@@ -271,6 +285,7 @@ export function OrdersTab({
         customerPhone: customerPhone.trim(),
         orderType,
         fulfillmentType,
+        deliveryShift,
         address: address.trim(),
         neighborhood: neighborhood.trim(),
         deliveryFee:
@@ -437,6 +452,9 @@ export function OrdersTab({
                               <Truck size={13} className="text-brand-emerald" />
                               Entrega
                               {order.neighborhood ? ` · ${order.neighborhood}` : ""}
+                              {order.deliveryShift && order.deliveryShift !== "any"
+                                ? ` · ${DELIVERY_SHIFT_LABELS[order.deliveryShift]}`
+                                : ""}
                             </>
                           ) : (
                             <>
@@ -687,7 +705,7 @@ export function OrdersTab({
                 </div>
 
                 {fulfillmentType === "delivery" && (
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
                         Endereço / Rua e Nº
@@ -706,11 +724,30 @@ export function OrdersTab({
                       </label>
                       <input
                         type="text"
+                        list="admin-neighborhoods"
                         value={neighborhood}
-                        onChange={(e) => setNeighborhood(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNeighborhood(val);
+                          if (!editingOrder && val.trim()) {
+                            const learned = state.neighborhoodFees?.find(
+                              (n) => n.key === normalizeText(val)
+                            );
+                            if (learned) {
+                              setDeliveryFeeStr(String(learned.suggestedFee).replace(".", ","));
+                            }
+                          }
+                        }}
                         placeholder="Ex: Aldeota"
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs"
                       />
+                      {(state.neighborhoodFees?.length ?? 0) > 0 && (
+                        <datalist id="admin-neighborhoods">
+                          {state.neighborhoodFees!.map((nf) => (
+                            <option key={nf.key} value={nf.neighborhood} />
+                          ))}
+                        </datalist>
+                      )}
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
@@ -723,6 +760,22 @@ export function OrdersTab({
                         onChange={(e) => setDeliveryFeeStr(e.target.value)}
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Turno Entrega
+                      </label>
+                      <select
+                        value={deliveryShift}
+                        onChange={(e) => setDeliveryShift(e.target.value as DeliveryShift)}
+                        className="w-full h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+                      >
+                        {DELIVERY_SHIFTS.map((s) => (
+                          <option key={s} value={s}>
+                            {DELIVERY_SHIFT_LABELS[s]}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}

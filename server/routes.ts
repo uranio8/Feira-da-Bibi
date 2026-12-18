@@ -3,7 +3,9 @@ import crypto from "crypto";
 import { storage, createBibiOfficialFruits } from "./storage.js";
 import {
   batchInputSchema,
+  computeCatalogDeliveryFee,
   Customer,
+  DELIVERY_SHIFTS,
   ExtraExpense,
   FairCycle,
   FlyerMeta,
@@ -33,7 +35,11 @@ import {
   ensureAiLearning,
   recordLearnedInteraction,
 } from "./bibiLearning.js";
-import { handleOptimizeDeliveryRoute } from "./deliveryRouter.js";
+import {
+  handleOptimizeDeliveryRoute,
+  handleQuickFreightQuote,
+  upsertLearnedNeighborhoodEntry,
+} from "./deliveryRouter.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
@@ -238,6 +244,7 @@ export function registerRoutes(app: Express) {
       },
       fruits: catalogItems,
       flyers: publicFlyers,
+      neighborhoodFees: state.neighborhoodFees || [],
     });
   });
 
@@ -319,15 +326,14 @@ export function registerRoutes(app: Express) {
       });
     }
 
-    let deliveryFee =
-      data.fulfillmentType === "delivery" ? state.settings.defaultDeliveryFee : 0;
-    if (
-      data.fulfillmentType === "delivery" &&
-      state.settings.freeDeliveryMinOrder !== null &&
-      estimatedSubtotal >= state.settings.freeDeliveryMinOrder
-    ) {
-      deliveryFee = 0;
-    }
+    const feeCalc = computeCatalogDeliveryFee({
+      fulfillmentType: data.fulfillmentType,
+      subtotal: estimatedSubtotal,
+      neighborhood: data.neighborhood,
+      settings: toPublicSettings(),
+      neighborhoodFees: state.neighborhoodFees,
+    });
+    const deliveryFee = feeCalc.fee;
 
     let createdOrder!: Order;
     await storage.update((draft) => {
@@ -351,6 +357,7 @@ export function registerRoutes(app: Express) {
             ? "ready_stock"
             : "preorder",
         fulfillmentType: data.fulfillmentType,
+        deliveryShift: data.deliveryShift || "any",
         address: data.address.trim(),
         neighborhood: data.neighborhood.trim(),
         deliveryFee,
@@ -453,6 +460,18 @@ export function registerRoutes(app: Express) {
       }
       if (["exact", "0.5", "1"].includes(body.feeRounding)) {
         draft.settings.feeRounding = body.feeRounding;
+      }
+      if (body.freeDeliveryMaxKm === null || typeof body.freeDeliveryMaxKm === "number") {
+        draft.settings.freeDeliveryMaxKm =
+          body.freeDeliveryMaxKm && body.freeDeliveryMaxKm > 0
+            ? Number(body.freeDeliveryMaxKm)
+            : null;
+      }
+      if (typeof body.defaultDepartureTime === "string") {
+        draft.settings.defaultDepartureTime = body.defaultDepartureTime.trim();
+      }
+      if (typeof body.avgStopMinutes === "number" && body.avgStopMinutes >= 0) {
+        draft.settings.avgStopMinutes = body.avgStopMinutes;
       }
     });
 
@@ -1204,6 +1223,7 @@ export function registerRoutes(app: Express) {
         source: data.source,
         orderType: data.orderType,
         fulfillmentType: data.fulfillmentType,
+        deliveryShift: data.deliveryShift || "any",
         address: data.address.trim(),
         neighborhood: data.neighborhood.trim(),
         deliveryFee: roundCurrency(data.deliveryFee),
@@ -1238,6 +1258,9 @@ export function registerRoutes(app: Express) {
       }
       if (body.orderType) order.orderType = body.orderType;
       if (body.fulfillmentType) order.fulfillmentType = body.fulfillmentType;
+      if (body.deliveryShift && DELIVERY_SHIFTS.includes(body.deliveryShift)) {
+        order.deliveryShift = body.deliveryShift;
+      }
       if (typeof body.address === "string") order.address = body.address.trim();
       if (typeof body.neighborhood === "string") {
         order.neighborhood = body.neighborhood.trim();
@@ -1491,11 +1514,64 @@ export function registerRoutes(app: Express) {
               cust.defaultDeliveryFee = roundCurrency(feeVal);
             }
           }
+          if (order.neighborhood.trim() && feeVal > 0) {
+            upsertLearnedNeighborhoodEntry(
+              draft,
+              order.neighborhood,
+              Number(entry.directKm) || 0,
+              feeVal,
+              false
+            );
+          }
         }
       }
     });
 
     res.json({ ok: true, updatedCount });
+  });
+
+  app.post("/api/admin/routes/quote", requireAdmin, async (req, res) => {
+    try {
+      const quote = await handleQuickFreightQuote(req.body || {});
+      res.json(quote);
+    } catch (err: any) {
+      res.status(400).json({
+        message: err?.message || "Erro ao calcular cotação de frete.",
+      });
+    }
+  });
+
+  app.post("/api/admin/routes/neighborhood-fees", requireAdmin, async (req, res) => {
+    const { neighborhood, avgKm, suggestedFee } = req.body || {};
+    if (typeof neighborhood !== "string" || !neighborhood.trim()) {
+      res.status(400).json({ message: "Informe o nome do bairro." });
+      return;
+    }
+    const fee = Number(suggestedFee);
+    if (!Number.isFinite(fee) || fee < 0) {
+      res.status(400).json({ message: "Informe uma taxa válida." });
+      return;
+    }
+    await storage.update((draft) => {
+      upsertLearnedNeighborhoodEntry(
+        draft,
+        neighborhood.trim(),
+        Number(avgKm) || 0,
+        fee,
+        true
+      );
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/routes/neighborhood-fees/:key", requireAdmin, async (req, res) => {
+    const key = normalizeText(req.params.key || "");
+    await storage.update((draft) => {
+      draft.neighborhoodFees = (draft.neighborhoodFees || []).filter(
+        (n) => n.key !== key
+      );
+    });
+    res.json({ ok: true });
   });
 
   // --- BIBI IA (CONVERSATIONAL ASSISTANT FOR CEASA & FINANCIALS) ---

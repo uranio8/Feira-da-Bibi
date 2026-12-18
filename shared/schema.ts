@@ -54,6 +54,26 @@ export interface FlyerMeta {
 export type FeeSplitMode = "proportional" | "direct" | "equal";
 export type FeeRoundingMode = "exact" | "0.5" | "1";
 
+export const DELIVERY_SHIFTS = ["any", "morning", "afternoon", "evening"] as const;
+export type DeliveryShift = (typeof DELIVERY_SHIFTS)[number];
+
+export const DELIVERY_SHIFT_LABELS: Record<DeliveryShift, string> = {
+  any: "Qualquer horário",
+  morning: "🌅 Manhã",
+  afternoon: "☀️ Tarde",
+  evening: "🌙 Noite",
+};
+
+export interface LearnedNeighborhoodFee {
+  key: string; // normalized neighborhood
+  neighborhood: string;
+  avgKm: number;
+  suggestedFee: number;
+  samples: number;
+  manualOverride?: boolean;
+  updatedAt: string;
+}
+
 export interface CachedGeocodePoint {
   lat: number;
   lon: number;
@@ -70,6 +90,7 @@ export interface AppSettings {
   pixReceiver: string;
   defaultDeliveryFee: number;
   freeDeliveryMinOrder: number | null;
+  freeDeliveryMaxKm?: number | null;
   defaultMarginPercent: number;
   catalogStatus: "open" | "ready_stock_only" | "closed";
   catalogBannerNote: string;
@@ -82,6 +103,8 @@ export interface AppSettings {
   extraFeePerStop?: number;
   feeSplitMode?: FeeSplitMode;
   feeRounding?: FeeRoundingMode;
+  defaultDepartureTime?: string;
+  avgStopMinutes?: number;
   adminPin: string;
   geminiApiKey?: string;
 }
@@ -186,6 +209,7 @@ export interface Order {
   source: "manual" | "online_catalog";
   orderType: "preorder" | "ready_stock";
   fulfillmentType: "delivery" | "pickup";
+  deliveryShift?: DeliveryShift;
   address: string;
   neighborhood: string;
   deliveryFee: number;
@@ -278,6 +302,7 @@ export interface DatabaseState {
   flyers?: FlyerMeta[];
   aiLearning?: AiLearningState;
   geocodeCache?: Record<string, CachedGeocodePoint>;
+  neighborhoodFees?: LearnedNeighborhoodFee[];
   orders: Order[];
   wastes: WasteRecord[];
   expenses: ExtraExpense[];
@@ -366,6 +391,7 @@ export const orderInputSchema = z.object({
   source: z.enum(["manual", "online_catalog"]).default("manual"),
   orderType: z.enum(["preorder", "ready_stock"]).default("preorder"),
   fulfillmentType: z.enum(["delivery", "pickup"]).default("delivery"),
+  deliveryShift: z.enum(DELIVERY_SHIFTS).optional().default("any"),
   address: z.string().default(""),
   neighborhood: z.string().default(""),
   deliveryFee: z.number().nonnegative().default(0),
@@ -383,6 +409,7 @@ export const publicOrderInputSchema = z.object({
   customerName: z.string().min(2, "Informe seu nome"),
   customerPhone: z.string().min(8, "Informe seu WhatsApp com DDD"),
   fulfillmentType: z.enum(["delivery", "pickup"]),
+  deliveryShift: z.enum(DELIVERY_SHIFTS).optional().default("any"),
   address: z.string().default(""),
   neighborhood: z.string().default(""),
   notes: z.string().default(""),
@@ -500,4 +527,71 @@ export function sortFruitsAlphabetically<T extends { name: string }>(
   list: T[]
 ): T[] {
   return [...list].sort(compareFruitsAlphabetically);
+}
+
+export function computeCatalogDeliveryFee(params: {
+  fulfillmentType: "delivery" | "pickup";
+  subtotal: number;
+  neighborhood: string;
+  settings: PublicSettings;
+  neighborhoodFees?: LearnedNeighborhoodFee[];
+}): {
+  fee: number;
+  baseFee: number;
+  matchedNeighborhood: LearnedNeighborhoodFee | null;
+  freeApplied: boolean;
+  partialDiscountApplied: boolean;
+} {
+  if (params.fulfillmentType !== "delivery") {
+    return {
+      fee: 0,
+      baseFee: 0,
+      matchedNeighborhood: null,
+      freeApplied: false,
+      partialDiscountApplied: false,
+    };
+  }
+
+  const neighKey = normalizeText(params.neighborhood || "");
+  const matched =
+    neighKey && params.neighborhoodFees
+      ? params.neighborhoodFees.find((n) => n.key === neighKey) || null
+      : null;
+
+  const baseFee = roundCurrency(
+    matched ? matched.suggestedFee : params.settings.defaultDeliveryFee
+  );
+
+  const freeMin = params.settings.freeDeliveryMinOrder;
+  const maxFreeKm = params.settings.freeDeliveryMaxKm ?? null;
+
+  if (freeMin !== null && freeMin > 0 && params.subtotal >= freeMin) {
+    if (!maxFreeKm || maxFreeKm <= 0 || !matched || matched.avgKm <= maxFreeKm) {
+      return {
+        fee: 0,
+        baseFee,
+        matchedNeighborhood: matched,
+        freeApplied: true,
+        partialDiscountApplied: false,
+      };
+    }
+    // Partial discount: free up to maxFreeKm, customer pays only the extra km proportion!
+    const excessRatio = Math.max(0, (matched.avgKm - maxFreeKm) / matched.avgKm);
+    const discountedFee = Math.max(1, roundCurrency(baseFee * excessRatio));
+    return {
+      fee: discountedFee,
+      baseFee,
+      matchedNeighborhood: matched,
+      freeApplied: false,
+      partialDiscountApplied: true,
+    };
+  }
+
+  return {
+    fee: baseFee,
+    baseFee,
+    matchedNeighborhood: matched,
+    freeApplied: false,
+    partialDiscountApplied: false,
+  };
 }

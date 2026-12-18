@@ -35,6 +35,7 @@ import {
   recordLearnedInteraction,
   resolveLearnedFruitAlias,
 } from "./bibiLearning.js";
+import { handleQuickFreightQuote } from "./deliveryRouter.js";
 
 const STOPWORDS = new Set([
   "a",
@@ -1744,6 +1745,25 @@ const GEMINI_TOOLS = [
         },
       },
       {
+        name: "quote_delivery_fee",
+        description:
+          "Calcula cotação rápida de frete/taxa de entrega honesta para um endereço, rua, CEP ou bairro informado (ex: 'quanto fica o frete pra Rua Padre Valdevino 500 Aldeota?', 'calcula entrega pro Conjunto Ceará').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            address: {
+              type: "STRING",
+              description: "Endereço completo, rua, número, CEP ou bairro do cliente.",
+            },
+            neighborhood: {
+              type: "STRING",
+              description: "Bairro, se identificado separadamente.",
+            },
+          },
+          required: ["address"],
+        },
+      },
+      {
         name: "query_status",
         description:
           "Consulta lista do que falta comprar na Ceasa, resumo financeiro/caixa da feira ou status de uma fruta específica.",
@@ -1948,6 +1968,24 @@ REGRAS OBRIGATÓRIAS:
             }
           } else {
             toolResult = "Não há lançamento recente para desfazer.";
+          }
+        } else if (name === "quote_delivery_fee") {
+          try {
+            const qRes = await handleQuickFreightQuote({
+              address: args.address || "",
+              neighborhood: args.neighborhood || "",
+            });
+            toolResult = `🚚 **Cotação de Entrega — ${
+              qRes.address || qRes.neighborhood
+            }:**\n• Distância da base: **${qRes.oneWayKm
+              .toFixed(2)
+              .replace(".", ",")} km** (~${qRes.oneWayMin} min)\n• Gasto gasolina (ida/volta): **${formatBRL(
+              qRes.fuelCostRoundTripBRL
+            )}**\n• **Taxa Sugerida Honesta: ${formatBRL(
+              qRes.suggestedFeeBRL
+            )}**\n• Mensagem p/ cliente: _"${qRes.whatsappQuoteText}"_`;
+          } catch (e: any) {
+            toolResult = e?.message || "Não consegui cotar o endereço.";
           }
         } else if (name === "query_status") {
           const curState = storage.getState();
@@ -2274,7 +2312,26 @@ async function runNativeAssistant(
     }
   }
 
-  // 4. Shopping list / Financial status queries
+  // 4. Shopping list / Financial status / Freight Quote queries
+  const freightQuoteMatch = rawMsg.match(
+    /(?:quanto\s+(?:fica|da|dá|custa|e|é)\s+(?:o\s+frete|a\s+entrega|a\s+taxa(?:\s+de\s+entrega)?)|(?:calcula|calcular|cotar|cota|simula)\s+(?:o\s+frete|a\s+entrega|a\s+taxa(?:\s+de\s+entrega)?))\s*(?:para|pra|pro|na|no|em|:)?\s+(.+)$/i
+  );
+  if (freightQuoteMatch && freightQuoteMatch[1].trim().length >= 3) {
+    try {
+      const targetAddr = freightQuoteMatch[1].replace(/[?!.]+$/, "").trim();
+      const qRes = await handleQuickFreightQuote({ address: targetAddr });
+      return [
+        `🚚 **Cotação de Entrega (${targetAddr}):**`,
+        `• Localizado: ${qRes.resolvedDisplayName}`,
+        `• Distância da base: **${qRes.oneWayKm.toFixed(2).replace(".", ",")} km** (~${qRes.oneWayMin} min de carro)`,
+        `• Combustível real: **${formatBRL(qRes.fuelCostOneWayBRL)}** (só ida) | **${formatBRL(qRes.fuelCostRoundTripBRL)}** (ida + volta)`,
+        `• ✅ **Taxa Sugerida Honesta: ${formatBRL(qRes.suggestedFeeBRL)}**`,
+        `\n📲 *Mensagem pronta:* "${qRes.whatsappQuoteText}"`,
+      ].join("\n");
+    } catch (e: any) {
+      return `⚠️ ${e?.message || "Não consegui calcular o frete para esse endereço."}`;
+    }
+  }
   if (
     /\b(o\s+que\s+falta|falta\s+comprar|lista\s+da\s+ceasa|lista\s+de\s+compras|preciso\s+comprar|pendente\s+comprar)\b/.test(
       norm

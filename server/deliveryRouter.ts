@@ -1,12 +1,17 @@
 import { storage } from "./storage.js";
 import {
   CachedGeocodePoint,
+  DatabaseState,
+  LearnedNeighborhoodFee,
   normalizeText,
   roundCurrency,
 } from "../shared/schema.js";
 import {
+  applyFeeRounding,
   OptimizeRouteRequest,
   OptimizeRouteResponse,
+  QuickFreightQuoteRequest,
+  QuickFreightQuoteResponse,
   RouteGeoNode,
   UnresolvedRouteStop,
 } from "../shared/routeTypes.js";
@@ -605,6 +610,226 @@ async function fetchRoadPolyline(
   }
 }
 
+export function upsertLearnedNeighborhoodEntry(
+  draft: DatabaseState,
+  rawNeighborhood: string,
+  kmFromOrigin: number,
+  feeBRL: number,
+  isManualOverride = false
+) {
+  const cleanName = (rawNeighborhood || "").trim();
+  const key = normalizeText(cleanName);
+  if (!key || cleanName.length < 2) return;
+
+  if (!Array.isArray(draft.neighborhoodFees)) {
+    draft.neighborhoodFees = [];
+  }
+
+  const existing = draft.neighborhoodFees.find((n) => n.key === key);
+  if (existing) {
+    if (existing.manualOverride && !isManualOverride) {
+      // Preserve manual price override, only refine avgKm if > 0
+      if (kmFromOrigin > 0) {
+        existing.avgKm = Number(
+          ((existing.avgKm * existing.samples + kmFromOrigin) /
+            (existing.samples + 1)).toFixed(2)
+        );
+        existing.samples += 1;
+      }
+      return;
+    }
+
+    if (isManualOverride) {
+      existing.neighborhood = cleanName;
+      if (kmFromOrigin > 0) existing.avgKm = Number(kmFromOrigin.toFixed(2));
+      existing.suggestedFee = roundCurrency(feeBRL);
+      existing.manualOverride = true;
+      existing.updatedAt = new Date().toISOString();
+    } else {
+      const n = existing.samples;
+      existing.avgKm = Number(
+        ((existing.avgKm * n + kmFromOrigin) / (n + 1)).toFixed(2)
+      );
+      existing.suggestedFee = roundCurrency(
+        (existing.suggestedFee * n + feeBRL) / (n + 1)
+      );
+      existing.samples = n + 1;
+      existing.updatedAt = new Date().toISOString();
+    }
+  } else {
+    draft.neighborhoodFees.push({
+      key,
+      neighborhood: cleanName,
+      avgKm: Number(Math.max(0.3, kmFromOrigin).toFixed(2)),
+      suggestedFee: roundCurrency(feeBRL),
+      samples: 1,
+      manualOverride: isManualOverride,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  draft.neighborhoodFees.sort((a, b) =>
+    a.neighborhood.localeCompare(b.neighborhood, "pt-BR", {
+      sensitivity: "base",
+    })
+  );
+}
+
+export async function handleQuickFreightQuote(
+  req: QuickFreightQuoteRequest
+): Promise<QuickFreightQuoteResponse> {
+  const state = storage.getState();
+  const originAddr = (
+    req.originAddress ||
+    state.settings.deliveryOriginAddress ||
+    ""
+  ).trim();
+  const defaultCity = (
+    req.defaultCity ||
+    state.settings.deliveryDefaultCity ||
+    "Fortaleza, CE, Brasil"
+  ).trim();
+
+  if (!originAddr) {
+    throw new Error(
+      "Configure primeiro o Endereço de Saída (Base da Feira da Bibi) na aba Rotas & Frete."
+    );
+  }
+
+  const destAddr = (req.address || "").trim();
+  const destNeigh = (req.neighborhood || "").trim();
+  if (!destAddr && !destNeigh) {
+    throw new Error("Informe a rua, CEP ou bairro do cliente para cotar o frete.");
+  }
+
+  const existingCache = state.geocodeCache || {};
+  const newCacheEntries: Record<string, CachedGeocodePoint> = {};
+
+  const originGeo = await geocodeBrazilianAddress({
+    address: originAddr,
+    neighborhood: "",
+    defaultCity,
+    cache: existingCache,
+    newCacheEntries,
+  });
+
+  if (!originGeo) {
+    throw new Error(
+      `Não foi possível localizar o endereço base "${originAddr}".`
+    );
+  }
+
+  const destGeo = await geocodeBrazilianAddress({
+    address: destAddr,
+    neighborhood: destNeigh,
+    defaultCity,
+    cache: existingCache,
+    newCacheEntries,
+    biasLat: originGeo.lat,
+    biasLon: originGeo.lon,
+  });
+
+  if (!destGeo) {
+    throw new Error(
+      `Não encontramos "${destAddr || destNeigh}" no mapa. Tente informar Rua + Bairro ou CEP.`
+    );
+  }
+
+  if (Object.keys(newCacheEntries).length > 0) {
+    await storage.update((draft) => {
+      draft.geocodeCache = {
+        ...(draft.geocodeCache || {}),
+        ...newCacheEntries,
+      };
+    });
+  }
+
+  const nodes: RouteGeoNode[] = [
+    {
+      index: 0,
+      kind: "origin",
+      customerName: "Base",
+      address: originAddr,
+      neighborhood: "",
+      lat: originGeo.lat,
+      lon: originGeo.lon,
+      resolvedDisplayName: originGeo.displayName,
+      precision: originGeo.precision,
+    },
+    {
+      index: 1,
+      kind: "stop",
+      customerName: "Cotação",
+      address: destAddr,
+      neighborhood: destNeigh,
+      lat: destGeo.lat,
+      lon: destGeo.lon,
+      resolvedDisplayName: destGeo.displayName,
+      precision: destGeo.precision,
+    },
+  ];
+
+  const { distanceKmMatrix, durationMinMatrix } = await buildRoadMatrices(nodes);
+  const oneWayKm = Number((distanceKmMatrix[0]?.[1] ?? 1).toFixed(2));
+  const backKm = Number((distanceKmMatrix[1]?.[0] ?? oneWayKm).toFixed(2));
+  const oneWayMin = Math.max(1, Math.round(durationMinMatrix[0]?.[1] ?? 5));
+  const roundTripKm = Number((oneWayKm + backKm).toFixed(2));
+
+  const kmPerL =
+    req.kmPerLiter ?? state.settings.vehicleKmPerLiter ?? 10.5;
+  const fuelPrice =
+    req.fuelPricePerLiter ?? state.settings.fuelPricePerLiter ?? 6.29;
+  const includeReturn =
+    req.includeReturn ?? state.settings.includeReturnInRoute ?? true;
+  const extraPerStop =
+    req.extraFeePerStop ?? state.settings.extraFeePerStop ?? 0;
+  const rounding =
+    req.rounding ?? state.settings.feeRounding ?? "0.5";
+
+  const fuelCostOneWayBRL = roundCurrency((oneWayKm / kmPerL) * fuelPrice);
+  const fuelCostRoundTripBRL = roundCurrency((roundTripKm / kmPerL) * fuelPrice);
+
+  const baseFuel = includeReturn ? fuelCostRoundTripBRL : fuelCostOneWayBRL;
+  const rawSuggestedFeeBRL = roundCurrency(baseFuel + extraPerStop);
+  const suggestedFeeBRL = applyFeeRounding(rawSuggestedFeeBRL, rounding);
+
+  const placeLabel = [destAddr, destNeigh].filter(Boolean).join(" - ");
+  const feeFormatted = new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(suggestedFeeBRL);
+
+  const freeMin = state.settings.freeDeliveryMinOrder;
+  const maxFreeKm = state.settings.freeDeliveryMaxKm;
+  let freeHint = "";
+  if (freeMin && freeMin > 0) {
+    if (!maxFreeKm || oneWayKm <= maxFreeKm) {
+      freeHint = ` (Em pedidos a partir de R$ ${freeMin.toFixed(0)}, a entrega sai grátis!)`;
+    }
+  }
+
+  const whatsappQuoteText = `Olá! 😊 A taxa de entrega da *${state.settings.storeName}* para *${placeLabel}* (~${oneWayKm
+    .toFixed(1)
+    .replace(".", ",")} km) fica *${feeFormatted}*${freeHint}. Posso anotar seu pedido para terça-feira? 🍓🍃`;
+
+  return {
+    address: destAddr,
+    neighborhood: destNeigh,
+    resolvedDisplayName: destGeo.displayName,
+    precision: destGeo.precision,
+    lat: destGeo.lat,
+    lon: destGeo.lon,
+    oneWayKm,
+    oneWayMin,
+    roundTripKm,
+    fuelCostOneWayBRL,
+    fuelCostRoundTripBRL,
+    rawSuggestedFeeBRL,
+    suggestedFeeBRL,
+    whatsappQuoteText,
+  };
+}
+
 export async function handleOptimizeDeliveryRoute(
   req: OptimizeRouteRequest
 ): Promise<OptimizeRouteResponse> {
@@ -707,33 +932,47 @@ export async function handleOptimizeDeliveryRoute(
     });
   }
 
-  // Persist new geocode cache + vehicle/route settings atomically
+  const { distanceKmMatrix, durationMinMatrix, source } =
+    await buildRoadMatrices(nodes);
+
+  const optimalStopNodeIndices = solveOptimalStopOrder(
+    distanceKmMatrix,
+    req.includeReturnToOrigin
+  );
+
+  // Persist settings, geocode cache, AND auto-learned neighborhood distances/fees!
   await storage.update((draft) => {
     draft.settings.deliveryOriginAddress = originAddr;
     draft.settings.deliveryDefaultCity = defaultCity;
-    if (
-      typeof req.vehicleKmPerLiter === "number" &&
-      req.vehicleKmPerLiter > 0
-    ) {
-      draft.settings.vehicleKmPerLiter = req.vehicleKmPerLiter;
+    const kmPerL =
+      typeof req.vehicleKmPerLiter === "number" && req.vehicleKmPerLiter > 0
+        ? req.vehicleKmPerLiter
+        : draft.settings.vehicleKmPerLiter ?? 10.5;
+    const fuelP =
+      typeof req.fuelPricePerLiter === "number" && req.fuelPricePerLiter >= 0
+        ? roundCurrency(req.fuelPricePerLiter)
+        : draft.settings.fuelPricePerLiter ?? 6.29;
+    const incRet =
+      typeof req.includeReturnToOrigin === "boolean"
+        ? req.includeReturnToOrigin
+        : draft.settings.includeReturnInRoute ?? true;
+    const extraStop =
+      typeof req.extraFeePerStop === "number" && req.extraFeePerStop >= 0
+        ? roundCurrency(req.extraFeePerStop)
+        : draft.settings.extraFeePerStop ?? 0;
+    const rounding = req.feeRounding || draft.settings.feeRounding || "0.5";
+
+    draft.settings.vehicleKmPerLiter = kmPerL;
+    draft.settings.fuelPricePerLiter = fuelP;
+    draft.settings.includeReturnInRoute = incRet;
+    draft.settings.extraFeePerStop = extraStop;
+    if (req.feeSplitMode) draft.settings.feeSplitMode = req.feeSplitMode;
+    draft.settings.feeRounding = rounding;
+    if (typeof req.defaultDepartureTime === "string") {
+      draft.settings.defaultDepartureTime = req.defaultDepartureTime;
     }
-    if (
-      typeof req.fuelPricePerLiter === "number" &&
-      req.fuelPricePerLiter >= 0
-    ) {
-      draft.settings.fuelPricePerLiter = roundCurrency(req.fuelPricePerLiter);
-    }
-    if (typeof req.includeReturnToOrigin === "boolean") {
-      draft.settings.includeReturnInRoute = req.includeReturnToOrigin;
-    }
-    if (typeof req.extraFeePerStop === "number" && req.extraFeePerStop >= 0) {
-      draft.settings.extraFeePerStop = roundCurrency(req.extraFeePerStop);
-    }
-    if (req.feeSplitMode) {
-      draft.settings.feeSplitMode = req.feeSplitMode;
-    }
-    if (req.feeRounding) {
-      draft.settings.feeRounding = req.feeRounding;
+    if (typeof req.avgStopMinutes === "number" && req.avgStopMinutes >= 0) {
+      draft.settings.avgStopMinutes = req.avgStopMinutes;
     }
 
     if (Object.keys(newCacheEntries).length > 0) {
@@ -746,15 +985,19 @@ export async function handleOptimizeDeliveryRoute(
       }
       draft.geocodeCache = merged;
     }
+
+    // Auto-learn neighborhood average distance & suggested fee from real route stops
+    const costPerKm = kmPerL > 0 ? fuelP / kmPerL : 0;
+    for (let i = 1; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n.neighborhood.trim()) continue;
+      const directKm = distanceKmMatrix[0]?.[i] ?? 0;
+      if (directKm <= 0) continue;
+      const estFuel = directKm * (incRet ? 1.5 : 1.0) * costPerKm;
+      const estFee = applyFeeRounding(estFuel + extraStop, rounding);
+      upsertLearnedNeighborhoodEntry(draft, n.neighborhood, directKm, estFee, false);
+    }
   });
-
-  const { distanceKmMatrix, durationMinMatrix, source } =
-    await buildRoadMatrices(nodes);
-
-  const optimalStopNodeIndices = solveOptimalStopOrder(
-    distanceKmMatrix,
-    req.includeReturnToOrigin
-  );
 
   const polylineCoords = await fetchRoadPolyline(
     nodes,

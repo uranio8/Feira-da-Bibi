@@ -1,4 +1,11 @@
-import { FeeRoundingMode, FeeSplitMode, roundCurrency } from "./schema";
+import {
+  FeeRoundingMode,
+  FeeSplitMode,
+  normalizeText,
+  OrderItem,
+  roundCurrency,
+  SaleUnit,
+} from "./schema";
 
 export interface RouteGeoNode {
   index: number; // 0 = origin, 1..K = delivery stops
@@ -32,6 +39,8 @@ export interface OptimizeRouteRequest {
   extraFeePerStop?: number;
   feeSplitMode?: FeeSplitMode;
   feeRounding?: FeeRoundingMode;
+  defaultDepartureTime?: string;
+  avgStopMinutes?: number;
 }
 
 export interface OptimizeRouteResponse {
@@ -42,6 +51,35 @@ export interface OptimizeRouteResponse {
   durationMinMatrix: number[][]; // (K+1) x (K+1)
   matrixSource: "osrm_road" | "haversine_estimated";
   polylineCoords: Array<[number, number]>; // [lat, lon] points along the road
+}
+
+export interface QuickFreightQuoteRequest {
+  address: string;
+  neighborhood?: string;
+  originAddress?: string;
+  defaultCity?: string;
+  kmPerLiter?: number;
+  fuelPricePerLiter?: number;
+  includeReturn?: boolean;
+  extraFeePerStop?: number;
+  rounding?: FeeRoundingMode;
+}
+
+export interface QuickFreightQuoteResponse {
+  address: string;
+  neighborhood: string;
+  resolvedDisplayName: string;
+  precision: "exact" | "street" | "neighborhood";
+  lat: number;
+  lon: number;
+  oneWayKm: number;
+  oneWayMin: number;
+  roundTripKm: number;
+  fuelCostOneWayBRL: number;
+  fuelCostRoundTripBRL: number;
+  rawSuggestedFeeBRL: number;
+  suggestedFeeBRL: number;
+  whatsappQuoteText: string;
 }
 
 export interface ComputedRouteLeg {
@@ -56,6 +94,7 @@ export interface ComputedRouteLeg {
   durationMin: number;
   fuelLiters: number;
   fuelCostBRL: number;
+  etaHHMM?: string;
 }
 
 export interface ComputedStopFee {
@@ -72,6 +111,7 @@ export interface ComputedStopFee {
   extraStopCostBRL: number;
   rawSuggestedFeeBRL: number;
   suggestedFeeBRL: number;
+  etaHHMM: string | null;
 }
 
 export interface ComputedRouteSummary {
@@ -79,6 +119,8 @@ export interface ComputedRouteSummary {
   stopFees: ComputedStopFee[];
   totalDistanceKm: number;
   totalDurationMin: number;
+  totalTripWithStopsMin: number;
+  returnHomeEtaHHMM: string | null;
   totalFuelLiters: number;
   totalFuelCostBRL: number;
   costPerKmBRL: number;
@@ -99,6 +141,58 @@ export function applyFeeRounding(
   return roundCurrency(rawVal);
 }
 
+export function parseTimeHHMMToMinutes(hhmm?: string): number | null {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm.trim())) return null;
+  const [h, m] = hhmm.trim().split(":").map(Number);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+export function formatMinutesToHHMM(totalMin: number): string {
+  const wrapped = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(wrapped / 60)).padStart(2, "0");
+  const mm = String(wrapped % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function isFragileOrCoolerItem(
+  fruitName: string,
+  saleUnit: SaleUnit
+): { fragile: boolean; thermal: boolean } {
+  const norm = normalizeText(fruitName);
+  const thermal =
+    saleUnit === "cortada" ||
+    /\b(polpa|cortad|picad|pote|salada|mix)\b/.test(norm);
+  const fragile =
+    thermal ||
+    saleUnit === "bandeja" ||
+    /\b(morango|uva|amora|acerola|caqui|kiwi|papaia|mamao|pessego|ameixa|figo)\b/.test(
+      norm
+    );
+  return { fragile, thermal };
+}
+
+export function summarizeOrderFragility(items: OrderItem[]): {
+  hasThermal: boolean;
+  hasFragile: boolean;
+  flaggedNames: string[];
+} {
+  let hasThermal = false;
+  let hasFragile = false;
+  const flaggedNames: string[] = [];
+
+  for (const it of items) {
+    if (it.outOfStock) continue;
+    const check = isFragileOrCoolerItem(it.fruitName, it.unit);
+    if (check.thermal) hasThermal = true;
+    if (check.fragile) {
+      hasFragile = true;
+      flaggedNames.push(`${it.emoji} ${it.fruitName}`);
+    }
+  }
+  return { hasThermal, hasFragile, flaggedNames };
+}
+
 export function computeRouteMetricsAndFairFees(params: {
   nodes: RouteGeoNode[];
   orderedStopNodeIndices: number[];
@@ -110,6 +204,8 @@ export function computeRouteMetricsAndFairFees(params: {
   extraFeePerStop: number;
   splitMode: FeeSplitMode;
   rounding: FeeRoundingMode;
+  departureTimeHHMM?: string;
+  avgStopMinutes?: number;
 }): ComputedRouteSummary {
   const {
     nodes,
@@ -125,9 +221,12 @@ export function computeRouteMetricsAndFairFees(params: {
   const fuelPrice = params.fuelPricePerLiter >= 0 ? params.fuelPricePerLiter : 0;
   const extraPerStop = params.extraFeePerStop >= 0 ? params.extraFeePerStop : 0;
   const costPerKmBRL = kmPerL > 0 ? fuelPrice / kmPerL : 0;
+  const stopWaitMin = Math.max(0, params.avgStopMinutes ?? 4);
+  const startClockMin = parseTimeHHMMToMinutes(params.departureTimeHHMM);
 
   const legs: ComputedRouteLeg[] = [];
   let prevIdx = 0;
+  let elapsedMin = 0;
 
   orderedStopNodeIndices.forEach((currIdx, i) => {
     const fromNode = nodes[prevIdx];
@@ -139,6 +238,12 @@ export function computeRouteMetricsAndFairFees(params: {
       1,
       Math.round(durationMinMatrix[prevIdx]?.[currIdx] ?? distKm * 2.2)
     );
+    elapsedMin += durMin;
+    const etaHHMM =
+      startClockMin !== null
+        ? formatMinutesToHHMM(startClockMin + elapsedMin)
+        : undefined;
+
     const liters = distKm / kmPerL;
     const fuelCost = roundCurrency(liters * fuelPrice);
 
@@ -157,11 +262,15 @@ export function computeRouteMetricsAndFairFees(params: {
       durationMin: durMin,
       fuelLiters: Number(liters.toFixed(3)),
       fuelCostBRL: fuelCost,
+      etaHHMM,
     });
 
+    // Add stop dwell time before departing to next stop
+    elapsedMin += stopWaitMin;
     prevIdx = currIdx;
   });
 
+  let returnHomeEtaHHMM: string | null = null;
   if (includeReturnToOrigin && orderedStopNodeIndices.length > 0 && prevIdx !== 0) {
     const fromNode = nodes[prevIdx];
     const distKm = Number((distanceKmMatrix[prevIdx]?.[0] ?? 0).toFixed(2));
@@ -169,6 +278,12 @@ export function computeRouteMetricsAndFairFees(params: {
       1,
       Math.round(durationMinMatrix[prevIdx]?.[0] ?? distKm * 2.2)
     );
+    elapsedMin += durMin;
+    returnHomeEtaHHMM =
+      startClockMin !== null
+        ? formatMinutesToHHMM(startClockMin + elapsedMin)
+        : null;
+
     const liters = distKm / kmPerL;
     const fuelCost = roundCurrency(liters * fuelPrice);
 
@@ -184,17 +299,20 @@ export function computeRouteMetricsAndFairFees(params: {
       durationMin: durMin,
       fuelLiters: Number(liters.toFixed(3)),
       fuelCostBRL: fuelCost,
+      etaHHMM: returnHomeEtaHHMM || undefined,
     });
+  } else if (startClockMin !== null && orderedStopNodeIndices.length > 0) {
+    returnHomeEtaHHMM = formatMinutesToHHMM(startClockMin + elapsedMin);
   }
 
   const totalDistanceKm = Number(
     legs.reduce((acc, l) => acc + l.distanceKm, 0).toFixed(2)
   );
   const totalDurationMin = legs.reduce((acc, l) => acc + l.durationMin, 0);
+  const totalTripWithStopsMin = elapsedMin;
   const totalFuelLiters = Number((totalDistanceKm / kmPerL).toFixed(3));
   const totalFuelCostBRL = roundCurrency(totalFuelLiters * fuelPrice);
 
-  // Direct distances from origin (node 0) to each stop for fair proportional sharing
   const directWeights = orderedStopNodeIndices.map((idx) =>
     Math.max(0.25, distanceKmMatrix[0]?.[idx] ?? 1)
   );
@@ -219,7 +337,6 @@ export function computeRouteMetricsAndFairFees(params: {
         const tripMultiplier = includeReturnToOrigin ? 2 : 1;
         allocatedFuel = directKm * tripMultiplier * costPerKmBRL;
       } else {
-        // "proportional": distributes 100% of actual shared route fuel proportionally to how far each customer lives from base
         allocatedFuel =
           totalFuelCostBRL * (directWeights[i] / totalDirectWeight);
       }
@@ -242,6 +359,7 @@ export function computeRouteMetricsAndFairFees(params: {
         extraStopCostBRL: roundCurrency(extraPerStop),
         rawSuggestedFeeBRL: rawFee,
         suggestedFeeBRL: suggested,
+        etaHHMM: leg?.etaHHMM ?? null,
       };
     }
   );
@@ -255,6 +373,8 @@ export function computeRouteMetricsAndFairFees(params: {
     stopFees,
     totalDistanceKm,
     totalDurationMin,
+    totalTripWithStopsMin,
+    returnHomeEtaHHMM,
     totalFuelLiters,
     totalFuelCostBRL,
     costPerKmBRL: roundCurrency(costPerKmBRL),

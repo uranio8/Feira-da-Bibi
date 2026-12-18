@@ -20,7 +20,17 @@ import {
   formatQty,
   openWhatsAppChat,
 } from "@/lib/api";
-import { FlyerMeta, PublicSettings, SALE_UNIT_SHORT, SaleUnit } from "@shared/schema";
+import {
+  computeCatalogDeliveryFee,
+  DELIVERY_SHIFT_LABELS,
+  DELIVERY_SHIFTS,
+  DeliveryShift,
+  FlyerMeta,
+  LearnedNeighborhoodFee,
+  PublicSettings,
+  SALE_UNIT_SHORT,
+  SaleUnit,
+} from "@shared/schema";
 import { BrandEmblem } from "@/components/BrandLogo";
 import { Link } from "wouter";
 
@@ -47,6 +57,7 @@ interface CatalogPayload {
   };
   fruits: CatalogFruit[];
   flyers?: FlyerMeta[];
+  neighborhoodFees?: LearnedNeighborhoodFee[];
 }
 
 export function PublicCatalogPage() {
@@ -66,6 +77,7 @@ export function PublicCatalogPage() {
   const [fulfillmentType, setFulfillmentType] = useState<"delivery" | "pickup">("delivery");
   const [address, setAddress] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
+  const [deliveryShift, setDeliveryShift] = useState<DeliveryShift>("any");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -101,6 +113,7 @@ export function PublicCatalogPage() {
       return {
         subtotal: 0,
         delivery: 0,
+        deliveryReason: "",
         total: 0,
         hasDynamicPrice: false,
       };
@@ -113,22 +126,31 @@ export function PublicCatalogPage() {
         hasDynamicPrice = true;
       }
     }
-    let delivery =
-      fulfillmentType === "delivery" ? data.settings.defaultDeliveryFee : 0;
-    if (
-      fulfillmentType === "delivery" &&
-      data.settings.freeDeliveryMinOrder !== null &&
-      subtotal >= data.settings.freeDeliveryMinOrder
-    ) {
-      delivery = 0;
-    }
+    const feeCalc = computeCatalogDeliveryFee({
+      fulfillmentType,
+      subtotal,
+      neighborhood,
+      settings: data.settings,
+      neighborhoodFees: data.neighborhoodFees,
+    });
+    const deliveryReason =
+      fulfillmentType !== "delivery"
+        ? ""
+        : feeCalc.freeApplied
+        ? "Entrega: Grátis 🎉"
+        : feeCalc.partialDiscountApplied && feeCalc.matchedNeighborhood
+        ? `Entrega (${feeCalc.matchedNeighborhood.neighborhood} c/ desconto raio grátis): ${formatCurrency(feeCalc.fee)}`
+        : feeCalc.matchedNeighborhood
+        ? `Entrega (${feeCalc.matchedNeighborhood.neighborhood}): ${formatCurrency(feeCalc.fee)}`
+        : `Entrega: ${formatCurrency(feeCalc.fee)}`;
     return {
       subtotal,
-      delivery,
-      total: subtotal + delivery,
+      delivery: feeCalc.fee,
+      deliveryReason,
+      total: subtotal + feeCalc.fee,
       hasDynamicPrice,
     };
-  }, [cartEntries, fulfillmentType, data]);
+  }, [cartEntries, fulfillmentType, neighborhood, data]);
 
   const adjustQty = (fruit: CatalogFruit, delta: number) => {
     setCart((prev) => {
@@ -192,6 +214,7 @@ export function PublicCatalogPage() {
           customerName,
           customerPhone,
           fulfillmentType,
+          deliveryShift,
           address,
           neighborhood,
           notes,
@@ -736,31 +759,57 @@ export function PublicCatalogPage() {
               </div>
 
               {fulfillmentType === "delivery" && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Endereço completo (Rua, Nº, Apto) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Ex: Rua Flores, 120, Apto 302"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-300 text-xs"
-                    />
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Endereço completo (Rua, Nº, Apto) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Ex: Rua Flores, 120, Apto 302"
+                        className="w-full h-11 px-3 rounded-xl border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Bairro
+                      </label>
+                      <input
+                        type="text"
+                        list="catalog-neighborhoods"
+                        value={neighborhood}
+                        onChange={(e) => setNeighborhood(e.target.value)}
+                        placeholder="Bairro"
+                        className="w-full h-11 px-3 rounded-xl border border-slate-300 text-xs"
+                      />
+                      {(data.neighborhoodFees?.length ?? 0) > 0 && (
+                        <datalist id="catalog-neighborhoods">
+                          {data.neighborhoodFees!.map((nf) => (
+                            <option key={nf.key} value={nf.neighborhood} />
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Bairro
+                      Turno preferido p/ receber
                     </label>
-                    <input
-                      type="text"
-                      value={neighborhood}
-                      onChange={(e) => setNeighborhood(e.target.value)}
-                      placeholder="Bairro"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-300 text-xs"
-                    />
+                    <select
+                      value={deliveryShift}
+                      onChange={(e) => setDeliveryShift(e.target.value as DeliveryShift)}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs bg-white font-semibold text-slate-700"
+                    >
+                      {DELIVERY_SHIFTS.map((s) => (
+                        <option key={s} value={s}>
+                          {DELIVERY_SHIFT_LABELS[s]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               )}
@@ -786,6 +835,11 @@ export function PublicCatalogPage() {
 
               <div className="pt-2 flex items-center justify-between border-t border-slate-100">
                 <div>
+                  {fulfillmentType === "delivery" && (
+                    <span className="text-[11px] font-semibold text-slate-600 block">
+                      {cartTotals.deliveryReason || `Entrega: ${formatCurrency(cartTotals.delivery)}`}
+                    </span>
+                  )}
                   <span className="text-[11px] text-slate-500 block">
                     Total estimado
                   </span>
