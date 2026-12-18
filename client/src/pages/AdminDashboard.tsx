@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TrendingUp,
   ShoppingBag,
@@ -22,6 +22,7 @@ import {
   setAuthToken,
 } from "@/lib/api";
 import { computeFairAnalytics } from "@shared/analytics";
+import { Order } from "@shared/schema";
 import { BrandEmblem } from "@/components/BrandLogo";
 import { LoginScreen } from "@/components/LoginScreen";
 import { OverviewTab } from "@/components/OverviewTab";
@@ -54,13 +55,28 @@ export function AdminDashboard() {
     []
   );
 
-  const fetchState = useCallback(async () => {
+  const mutationEpochRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
+  const orderQueuesRef = useRef<Record<string, Promise<void>>>({});
+
+  const fetchState = useCallback(async (isBackground = false) => {
     if (!getAuthToken()) {
       setAuthenticated(false);
       return;
     }
+    if (isBackground && inFlightMutationsRef.current > 0) {
+      return;
+    }
+    const epochAtStart = mutationEpochRef.current;
     try {
       const data = await apiRequest<AdminStateResponse>("/api/admin/state");
+      if (
+        isBackground &&
+        (mutationEpochRef.current !== epochAtStart ||
+          inFlightMutationsRef.current > 0)
+      ) {
+        return;
+      }
       setState(data);
       setOnline(true);
       setAuthenticated(true);
@@ -73,6 +89,73 @@ export function AdminDashboard() {
     }
   }, []);
 
+  const applyOptimisticOrderMutation = useCallback(
+    (
+      orderId: string,
+      optimisticMutator: (order: Order) => Order,
+      patchPayload: Record<string, any>
+    ) => {
+      mutationEpochRef.current += 1;
+      const myEpoch = mutationEpochRef.current;
+      inFlightMutationsRef.current += 1;
+
+      // 1. Instant 0ms UI update
+      setState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === orderId ? optimisticMutator(o) : o
+          ),
+        };
+      });
+
+      // 2. Serialized background persistence per order (no race conditions!)
+      const prevQueue = orderQueuesRef.current[orderId] || Promise.resolve();
+      const nextQueue = prevQueue
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const updatedOrder = await apiRequest<Order>(
+              `/api/admin/orders/${orderId}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify(patchPayload),
+              }
+            );
+            setOnline(true);
+            // Reconcile server order only if no newer click happened after this one
+            if (mutationEpochRef.current === myEpoch && updatedOrder?.id) {
+              setState((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  orders: prev.orders.map((o) =>
+                    o.id === orderId ? updatedOrder : o
+                  ),
+                };
+              });
+            }
+          } catch (err: any) {
+            notify(
+              err?.message || "Erro ao salvar alteração. Recarregando...",
+              "error"
+            );
+            await fetchState(false);
+          } finally {
+            inFlightMutationsRef.current = Math.max(
+              0,
+              inFlightMutationsRef.current - 1
+            );
+          }
+        });
+
+      orderQueuesRef.current[orderId] = nextQueue;
+      return nextQueue;
+    },
+    [fetchState, notify]
+  );
+
   useEffect(() => {
     const onUnauth = () => {
       setAuthenticated(false);
@@ -84,8 +167,8 @@ export function AdminDashboard() {
 
   useEffect(() => {
     if (!authenticated) return;
-    fetchState();
-    const timer = setInterval(fetchState, 4000);
+    fetchState(false);
+    const timer = setInterval(() => fetchState(true), 4000);
     return () => clearInterval(timer);
   }, [authenticated, fetchState]);
 
@@ -462,7 +545,8 @@ export function AdminDashboard() {
             state={state}
             activeFair={activeFair}
             avgCostByFruitId={avgCostByFruitId}
-            onRefresh={fetchState}
+            onRefresh={() => fetchState(false)}
+            onOptimisticOrderMutation={applyOptimisticOrderMutation}
             notify={notify}
           />
         )}

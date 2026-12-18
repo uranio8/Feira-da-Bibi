@@ -1245,6 +1245,45 @@ export function registerRoutes(app: Express) {
         });
       }
 
+      if (body.itemPatch && typeof body.itemPatch === "object") {
+        const ip = body.itemPatch;
+        const item = order.items.find((x) => x.id === ip.itemId);
+        if (item) {
+          if (typeof ip.separated === "boolean") item.separated = ip.separated;
+          if (typeof ip.outOfStock === "boolean") item.outOfStock = ip.outOfStock;
+          if (ip.actualQty !== undefined) {
+            item.actualQty =
+              ip.actualQty === null || ip.actualQty === ""
+                ? null
+                : Number(ip.actualQty);
+          }
+          if (ip.customUnitCost !== undefined) {
+            item.customUnitCost =
+              ip.customUnitCost === null || ip.customUnitCost === ""
+                ? null
+                : roundCurrency(Number(ip.customUnitCost));
+          }
+          if (ip.unitPrice !== undefined) {
+            item.unitPrice =
+              ip.unitPrice === null || ip.unitPrice === ""
+                ? null
+                : roundCurrency(Number(ip.unitPrice));
+          }
+          if (typeof ip.itemNotes === "string") {
+            item.itemNotes = ip.itemNotes;
+          }
+
+          if (ip.autoUpdateOrderStatus !== false) {
+            const allDone = order.items.every((x) => x.separated);
+            if (allDone && order.status !== "delivered") {
+              order.status = "separated";
+            } else if (!allDone && order.status === "separated") {
+              order.status = "confirmed";
+            }
+          }
+        }
+      }
+
       updated = order;
     });
 

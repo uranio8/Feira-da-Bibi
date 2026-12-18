@@ -13,6 +13,9 @@ import {
   Eye,
   Lock,
   Ban,
+  Search,
+  X,
+  CheckCheck,
 } from "lucide-react";
 import {
   AdminStateResponse,
@@ -27,8 +30,10 @@ import {
   FairCycle,
   getEffectiveItemQty,
   isPendingScaleWeight,
+  normalizeText,
   Order,
   OrderItem,
+  roundCurrency,
   SALE_UNIT_SHORT,
 } from "@shared/schema";
 
@@ -37,6 +42,11 @@ interface SeparationBillingTabProps {
   activeFair: FairCycle;
   avgCostByFruitId: Record<string, number | null>;
   onRefresh: () => Promise<void>;
+  onOptimisticOrderMutation?: (
+    orderId: string,
+    optimisticMutator: (order: Order) => Order,
+    patchPayload: Record<string, any>
+  ) => Promise<void>;
   notify: (msg: string, type?: "success" | "error") => void;
 }
 
@@ -45,12 +55,15 @@ export function SeparationBillingTab({
   activeFair,
   avgCostByFruitId,
   onRefresh,
+  onOptimisticOrderMutation,
   notify,
 }: SeparationBillingTabProps) {
   const [sheetMode, setSheetMode] = useState<"pessoal" | "clientes">("pessoal");
   const [viewFilter, setViewFilter] = useState<
     "all" | "to_separate" | "unpaid" | "delivery_route"
   >("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [regionFilter, setRegionFilter] = useState<string>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const allActiveOrders = useMemo(
@@ -60,6 +73,44 @@ export function SeparationBillingTab({
       ),
     [state.orders, activeFair.id]
   );
+
+  const filterCounts = useMemo(() => {
+    let toSeparate = 0;
+    let unpaidCount = 0;
+    let deliveryCount = 0;
+    for (const o of allActiveOrders) {
+      if (o.status !== "separated" && o.status !== "delivered") toSeparate++;
+      if (o.paymentStatus === "unpaid") unpaidCount++;
+      if (o.fulfillmentType === "delivery" && o.status !== "delivered") {
+        deliveryCount++;
+      }
+    }
+    return { toSeparate, unpaidCount, deliveryCount };
+  }, [allActiveOrders]);
+
+  // Distinct neighborhoods / regions for 1-tap filtering
+  const regions = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    let noRegionDeliveryCount = 0;
+    for (const o of allActiveOrders) {
+      const raw = (o.neighborhood || "").trim();
+      if (raw) {
+        const key = normalizeText(raw);
+        const prev = map.get(key);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          map.set(key, { label: raw, count: 1 });
+        }
+      } else if (o.fulfillmentType === "delivery") {
+        noRegionDeliveryCount += 1;
+      }
+    }
+    const list = Array.from(map.entries())
+      .map(([key, val]) => ({ key, ...val }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR"));
+    return { list, noRegionDeliveryCount };
+  }, [allActiveOrders]);
 
   const globalTotals = useMemo(() => {
     let custoTotalSacolas = 0;
@@ -85,25 +136,58 @@ export function SeparationBillingTab({
   }, [allActiveOrders, avgCostByFruitId]);
 
   const orders = useMemo(() => {
+    const qNorm = normalizeText(searchQuery);
     return allActiveOrders.filter((o) => {
       if (viewFilter === "to_separate") {
-        return o.status !== "separated" && o.status !== "delivered";
+        if (o.status === "separated" || o.status === "delivered") return false;
+      } else if (viewFilter === "unpaid") {
+        if (o.paymentStatus !== "unpaid") return false;
+      } else if (viewFilter === "delivery_route") {
+        if (o.fulfillmentType !== "delivery" || o.status === "delivered") {
+          return false;
+        }
       }
-      if (viewFilter === "unpaid") {
-        return o.paymentStatus === "unpaid";
+
+      if (regionFilter !== "all") {
+        const oReg = normalizeText(o.neighborhood || "");
+        if (regionFilter === "__none__") {
+          if (oReg || o.fulfillmentType !== "delivery") return false;
+        } else if (oReg !== regionFilter) {
+          return false;
+        }
       }
-      if (viewFilter === "delivery_route") {
-        return o.fulfillmentType === "delivery" && o.status !== "delivered";
+
+      if (qNorm) {
+        const haystack = normalizeText(
+          [
+            o.customerName,
+            o.neighborhood,
+            o.address,
+            o.customerPhone,
+            o.notes,
+            ...o.items.map((i) => i.fruitName),
+          ].join(" ")
+        );
+        if (!haystack.includes(qNorm)) return false;
       }
+
       return true;
     });
-  }, [allActiveOrders, viewFilter]);
+  }, [allActiveOrders, viewFilter, regionFilter, searchQuery]);
 
-  const updateOrderPatch = async (orderId: string, patch: Record<string, any>) => {
+  const runOrderMutation = async (
+    orderId: string,
+    optimisticMutator: (order: Order) => Order,
+    patchPayload: Record<string, any>
+  ) => {
+    if (onOptimisticOrderMutation) {
+      await onOptimisticOrderMutation(orderId, optimisticMutator, patchPayload);
+      return;
+    }
     try {
       await apiRequest(`/api/admin/orders/${orderId}`, {
         method: "PATCH",
-        body: JSON.stringify(patch),
+        body: JSON.stringify(patchPayload),
       });
       await onRefresh();
     } catch (e: any) {
@@ -111,54 +195,136 @@ export function SeparationBillingTab({
     }
   };
 
-  const handleToggleItemSeparated = async (order: Order, item: OrderItem) => {
-    const reqUnit = item.orderUnit || item.unit;
-    const nextSeparated = !item.separated;
-    const nextItems = order.items.map((x) =>
-      x.id === item.id
-        ? {
-            ...x,
-            separated: nextSeparated,
-            actualQty:
-              nextSeparated && x.actualQty === null && reqUnit === x.unit
-                ? x.orderedQty
-                : x.actualQty,
-          }
-        : x
+  const handleToggleItemSeparated = (orderId: string, itemId: string) => {
+    const currentOrder = allActiveOrders.find((o) => o.id === orderId);
+    const currentItem = currentOrder?.items.find((i) => i.id === itemId);
+    if (!currentOrder || !currentItem) return;
+
+    const reqUnit = currentItem.orderUnit || currentItem.unit;
+    const nextSeparated = !currentItem.separated;
+    const autoActualQty =
+      nextSeparated && currentItem.actualQty === null && reqUnit === currentItem.unit
+        ? currentItem.orderedQty
+        : undefined;
+
+    runOrderMutation(
+      orderId,
+      (latestOrder) => {
+        const nextItems = latestOrder.items.map((x) =>
+          x.id === itemId
+            ? {
+                ...x,
+                separated: nextSeparated,
+                actualQty:
+                  autoActualQty !== undefined ? autoActualQty : x.actualQty,
+              }
+            : x
+        );
+        const allDone = nextItems.every((x) => x.separated);
+        return {
+          ...latestOrder,
+          items: nextItems,
+          status:
+            allDone && latestOrder.status !== "delivered"
+              ? "separated"
+              : !allDone && latestOrder.status === "separated"
+              ? "confirmed"
+              : latestOrder.status,
+        };
+      },
+      {
+        itemPatch: {
+          itemId,
+          separated: nextSeparated,
+          ...(autoActualQty !== undefined ? { actualQty: autoActualQty } : {}),
+        },
+      }
     );
-    const allDone = nextItems.every((x) => x.separated);
-    await updateOrderPatch(order.id, {
-      items: nextItems,
-      status:
-        allDone && order.status !== "delivered"
-          ? "separated"
-          : !allDone && order.status === "separated"
-          ? "confirmed"
-          : order.status,
-    });
   };
 
-  const handleToggleItemOutOfStock = async (order: Order, item: OrderItem) => {
-    const nextOut = !item.outOfStock;
-    const nextItems = order.items.map((x) =>
-      x.id === item.id
-        ? {
-            ...x,
-            outOfStock: nextOut,
-            separated: nextOut ? true : x.separated,
-          }
-        : x
+  const handleMarkAllItemsSeparated = (order: Order) => {
+    const allCurrentlySeparated = order.items.every((i) => i.separated);
+    const nextVal = !allCurrentlySeparated;
+
+    const buildNextItems = (items: OrderItem[]) =>
+      items.map((x) => {
+        const reqUnit = x.orderUnit || x.unit;
+        return {
+          ...x,
+          separated: nextVal,
+          actualQty:
+            nextVal && x.actualQty === null && reqUnit === x.unit
+              ? x.orderedQty
+              : x.actualQty,
+        };
+      });
+
+    const nextItemsPayload = buildNextItems(order.items);
+
+    runOrderMutation(
+      order.id,
+      (latestOrder) => {
+        const items = buildNextItems(latestOrder.items);
+        return {
+          ...latestOrder,
+          items,
+          status:
+            nextVal && latestOrder.status !== "delivered"
+              ? "separated"
+              : !nextVal && latestOrder.status === "separated"
+              ? "confirmed"
+              : latestOrder.status,
+        };
+      },
+      {
+        items: nextItemsPayload,
+        status:
+          nextVal && order.status !== "delivered"
+            ? "separated"
+            : !nextVal && order.status === "separated"
+            ? "confirmed"
+            : order.status,
+      }
     );
-    const allDone = nextItems.every((x) => x.separated);
-    await updateOrderPatch(order.id, {
-      items: nextItems,
-      status:
-        allDone && order.status !== "delivered"
-          ? "separated"
-          : !allDone && order.status === "separated"
-          ? "confirmed"
-          : order.status,
-    });
+  };
+
+  const handleToggleItemOutOfStock = (order: Order, item: OrderItem) => {
+    const nextOut = !item.outOfStock;
+    const nextSep = nextOut ? true : item.separated;
+
+    runOrderMutation(
+      order.id,
+      (latestOrder) => {
+        const nextItems = latestOrder.items.map((x) =>
+          x.id === item.id
+            ? {
+                ...x,
+                outOfStock: nextOut,
+                separated: nextOut ? true : x.separated,
+              }
+            : x
+        );
+        const allDone = nextItems.every((x) => x.separated);
+        return {
+          ...latestOrder,
+          items: nextItems,
+          status:
+            allDone && latestOrder.status !== "delivered"
+              ? "separated"
+              : !allDone && latestOrder.status === "separated"
+              ? "confirmed"
+              : latestOrder.status,
+        };
+      },
+      {
+        itemPatch: {
+          itemId: item.id,
+          outOfStock: nextOut,
+          separated: nextSep,
+        },
+      }
+    );
+
     notify(
       nextOut
         ? `${item.fruitName} marcada como "Em falta" (R$ 0) só para ${order.customerName}.`
@@ -166,13 +332,18 @@ export function SeparationBillingTab({
     );
   };
 
-  const handleItemFieldBlur = async (
-    order: Order,
+  const handleItemFieldBlur = (
+    orderId: string,
     item: OrderItem,
     field: "actualQty" | "unitPrice" | "customUnitCost",
     rawStr: string
   ) => {
-    const parsed = rawStr.trim() === "" ? null : parseDecimalInput(rawStr);
+    const parsedRaw = rawStr.trim() === "" ? null : parseDecimalInput(rawStr);
+    const parsed =
+      parsedRaw !== null && field !== "actualQty"
+        ? roundCurrency(parsedRaw)
+        : parsedRaw;
+
     const currentVal =
       field === "actualQty"
         ? item.actualQty
@@ -181,19 +352,69 @@ export function SeparationBillingTab({
         : item.customUnitCost ?? null;
     if (parsed === currentVal) return;
 
-    const nextItems = order.items.map((x) => {
-      if (x.id !== item.id) return x;
-      const updated = { ...x, [field]: parsed };
-      if (field === "actualQty" && parsed !== null) {
-        updated.separated = true;
+    const markSep = field === "actualQty" && parsed !== null;
+
+    runOrderMutation(
+      orderId,
+      (latestOrder) => {
+        const nextItems = latestOrder.items.map((x) => {
+          if (x.id !== item.id) return x;
+          return {
+            ...x,
+            [field]: parsed,
+            ...(markSep ? { separated: true } : {}),
+          };
+        });
+        const allDone = nextItems.every((x) => x.separated);
+        return {
+          ...latestOrder,
+          items: nextItems,
+          status:
+            allDone && latestOrder.status !== "delivered"
+              ? "separated"
+              : latestOrder.status,
+        };
+      },
+      {
+        itemPatch: {
+          itemId: item.id,
+          [field]: parsed,
+          ...(markSep ? { separated: true } : {}),
+        },
       }
-      return updated;
-    });
-    const allDone = nextItems.every((x) => x.separated);
-    await updateOrderPatch(order.id, {
-      items: nextItems,
-      status: allDone && order.status !== "delivered" ? "separated" : order.status,
-    });
+    );
+  };
+
+  const handleTogglePaid = (order: Order) => {
+    const nextPaid = order.paymentStatus === "paid" ? "unpaid" : "paid";
+    const nextMethod = nextPaid === "paid" ? "pix" : null;
+    runOrderMutation(
+      order.id,
+      (latest) => ({
+        ...latest,
+        paymentStatus: nextPaid,
+        paymentMethod: nextMethod,
+      }),
+      {
+        paymentStatus: nextPaid,
+        paymentMethod: nextMethod,
+      }
+    );
+  };
+
+  const handleToggleDelivered = (order: Order) => {
+    const nextStatus =
+      order.status === "delivered" ? "separated" : "delivered";
+    runOrderMutation(
+      order.id,
+      (latest) => ({
+        ...latest,
+        status: nextStatus,
+      }),
+      {
+        status: nextStatus,
+      }
+    );
   };
 
   const handleCopyBill = (order: Order) => {
@@ -219,14 +440,14 @@ export function SeparationBillingTab({
 
   return (
     <div className="space-y-4">
-      {/* Top Switcher: ABA PESSOAL (com Custo & Lucro) vs ABA CLIENTES (limpa p/ mostrar/printar) */}
+      {/* Top Switcher + Search + Status & Region Filters */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-3 sm:p-4 shadow-2xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl sm:w-auto">
             <button
               type="button"
               onClick={() => setSheetMode("pessoal")}
-              className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              className={`min-h-[38px] py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation select-none cursor-pointer transition ${
                 sheetMode === "pessoal"
                   ? "bg-brand-leaf text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -238,7 +459,7 @@ export function SeparationBillingTab({
             <button
               type="button"
               onClick={() => setSheetMode("clientes")}
-              className={`py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+              className={`min-h-[38px] py-2 px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation select-none cursor-pointer transition ${
                 sheetMode === "clientes"
                   ? "bg-sky-700 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -284,54 +505,159 @@ export function SeparationBillingTab({
           )}
         </div>
 
-        {/* Filter Pills */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2 border-t border-slate-100">
+        {/* Instant Customer, Address, Phone & Fruit Search Bar */}
+        <div className="relative pt-1">
+          <Search
+            size={16}
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 mt-0.5 text-slate-400 pointer-events-none"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar cliente por nome, bairro/região, endereço, telefone ou fruta..."
+            className="w-full h-11 pl-10 pr-24 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-leaf/30 focus:border-brand-leaf transition"
+          />
+          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 mt-0.5 flex items-center gap-1.5">
+            {(searchQuery || regionFilter !== "all" || viewFilter !== "all") && (
+              <span className="text-[11px] font-mono font-bold text-slate-500">
+                {orders.length}/{allActiveOrders.length}
+              </span>
+            )}
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                title="Limpar busca"
+                className="p-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300 text-slate-700 touch-manipulation cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Status Filter Pills (Large touch targets, 0ms response) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
           <button
+            type="button"
             onClick={() => setViewFilter("all")}
-            className={`py-2 px-2 rounded-xl text-xs font-extrabold transition ${
+            className={`min-h-[40px] py-2 px-2.5 rounded-xl text-xs font-extrabold touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
               viewFilter === "all"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-50 text-slate-600 hover:bg-slate-100"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "bg-slate-100/80 text-slate-700 hover:bg-slate-200/70"
             }`}
           >
             Todos ({allActiveOrders.length})
           </button>
           <button
+            type="button"
             onClick={() => setViewFilter("to_separate")}
-            className={`py-2 px-2 rounded-xl text-xs font-extrabold transition ${
+            className={`min-h-[40px] py-2 px-2.5 rounded-xl text-xs font-extrabold touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
               viewFilter === "to_separate"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-50 text-slate-600 hover:bg-slate-100"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "bg-slate-100/80 text-slate-700 hover:bg-slate-200/70"
             }`}
           >
-            🧺 Falta Pesar
+            🧺 Falta Pesar ({filterCounts.toSeparate})
           </button>
           <button
+            type="button"
             onClick={() => setViewFilter("unpaid")}
-            className={`py-2 px-2 rounded-xl text-xs font-extrabold transition ${
+            className={`min-h-[40px] py-2 px-2.5 rounded-xl text-xs font-extrabold touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
               viewFilter === "unpaid"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-50 text-slate-600 hover:bg-slate-100"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "bg-slate-100/80 text-slate-700 hover:bg-slate-200/70"
             }`}
           >
             💳 Falta Pagar ({formatCurrency(globalTotals.unpaid)})
           </button>
           <button
+            type="button"
             onClick={() => setViewFilter("delivery_route")}
-            className={`py-2 px-2 rounded-xl text-xs font-extrabold transition ${
+            className={`min-h-[40px] py-2 px-2.5 rounded-xl text-xs font-extrabold touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
               viewFilter === "delivery_route"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-50 text-slate-600 hover:bg-slate-100"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "bg-slate-100/80 text-slate-700 hover:bg-slate-200/70"
             }`}
           >
-            🚚 Entregas
+            🚚 Entregas ({filterCounts.deliveryCount})
           </button>
         </div>
+
+        {/* Region / Neighborhood Quick Filter Pills */}
+        {regions.list.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5 no-scrollbar">
+            <span className="text-[11px] font-extrabold text-slate-500 shrink-0 mr-0.5 flex items-center gap-1">
+              <MapPin size={12} className="text-brand-leaf" />
+              Regiões:
+            </span>
+            <button
+              type="button"
+              onClick={() => setRegionFilter("all")}
+              className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-extrabold shrink-0 touch-manipulation select-none cursor-pointer active:scale-[0.97] transition ${
+                regionFilter === "all"
+                  ? "bg-brand-leaf text-white shadow-2xs"
+                  : "bg-emerald-50/80 text-emerald-900 border border-emerald-200/80 hover:bg-emerald-100"
+              }`}
+            >
+              Todas
+            </button>
+            {regions.list.map((reg) => (
+              <button
+                key={reg.key}
+                type="button"
+                onClick={() =>
+                  setRegionFilter(regionFilter === reg.key ? "all" : reg.key)
+                }
+                className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-bold shrink-0 touch-manipulation select-none cursor-pointer active:scale-[0.97] transition ${
+                  regionFilter === reg.key
+                    ? "bg-brand-leaf text-white shadow-2xs"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200/80"
+                }`}
+              >
+                {reg.label} ({reg.count})
+              </button>
+            ))}
+            {regions.noRegionDeliveryCount > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setRegionFilter(
+                    regionFilter === "__none__" ? "all" : "__none__"
+                  )
+                }
+                className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-bold shrink-0 touch-manipulation select-none cursor-pointer active:scale-[0.97] transition ${
+                  regionFilter === "__none__"
+                    ? "bg-brand-leaf text-white shadow-2xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
+                }`}
+              >
+                Sem bairro ({regions.noRegionDeliveryCount})
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {orders.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
-          Nenhum pedido encontrado neste filtro!
+        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center space-y-2">
+          <p className="text-sm font-bold text-slate-600">
+            Nenhum pedido encontrado para esse filtro ou busca!
+          </p>
+          {(searchQuery || regionFilter !== "all" || viewFilter !== "all") && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setRegionFilter("all");
+                setViewFilter("all");
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-leaf text-white text-xs font-extrabold touch-manipulation cursor-pointer"
+            >
+              Mostrar todos os pedidos ({allActiveOrders.length})
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-5">
@@ -344,7 +670,7 @@ export function SeparationBillingTab({
                 key={order.id}
                 className="bg-white rounded-3xl border border-slate-300/90 shadow-sm overflow-hidden"
               >
-                {/* Green Customer Title Banner (Just like "Cristiane" / "Lindalva" in Excel!) */}
+                {/* Green Customer Title Banner */}
                 <div className="bg-[#70AD47]/20 border-b border-[#70AD47]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -371,7 +697,7 @@ export function SeparationBillingTab({
                               ? `${order.address}${
                                   order.neighborhood ? ` (${order.neighborhood})` : ""
                                 }`
-                              : "Entrega"}
+                              : order.neighborhood || "Entrega"}
                           </span>
                         </span>
                       ) : (
@@ -393,9 +719,23 @@ export function SeparationBillingTab({
                       )}
                     </div>
                   </div>
+
+                  {/* Quick Mark-All Separated Button */}
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAllItemsSeparated(order)}
+                    className={`h-8 px-3 rounded-xl text-xs font-extrabold flex items-center gap-1.5 touch-manipulation select-none cursor-pointer active:scale-[0.97] transition ${
+                      allSeparated
+                        ? "bg-emerald-700 text-white shadow-2xs"
+                        : "bg-white/90 hover:bg-white text-slate-700 border border-slate-300"
+                    }`}
+                  >
+                    <CheckCheck size={14} />
+                    <span>{allSeparated ? "Desmarcar tudo" : "Marcar tudo"}</span>
+                  </button>
                 </div>
 
-                {/* DESKTOP EXCEL-STYLE TABLE (Matches Cristiane's exact columns!) */}
+                {/* DESKTOP EXCEL-STYLE TABLE */}
                 <div className="hidden lg:block overflow-x-auto">
                   <table className="w-full text-xs border-collapse">
                     <thead>
@@ -431,7 +771,7 @@ export function SeparationBillingTab({
                             : avgCostByFruitId[item.fruitId] ?? null;
 
                         const custoTotal =
-                          !pendingScale && activeCost !== null
+                          !pendingScale && activeCost !== null && !item.outOfStock
                             ? effectiveQty * activeCost
                             : null;
                         const valorTotal =
@@ -445,25 +785,35 @@ export function SeparationBillingTab({
 
                         return (
                           <tr key={item.id} className="hover:bg-slate-50/80">
-                            <td className="py-2 px-3 bg-amber-50/60 font-bold text-slate-900">
+                            <td className="py-1.5 px-2.5 bg-amber-50/60 font-bold text-slate-900">
                               <div className="flex items-center justify-between gap-1.5">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleItemSeparated(order, item)}
-                                    className="shrink-0"
+                                {/* Large Full-Width Clickable Checkbox + Product Label Region */}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleItemSeparated(order.id, item.id)
+                                  }
+                                  className="flex-1 min-h-[38px] py-1.5 px-2 rounded-xl hover:bg-amber-200/45 active:scale-[0.99] flex items-center gap-2.5 text-left touch-manipulation select-none cursor-pointer transition min-w-0"
+                                >
+                                  {item.separated ? (
+                                    <CheckSquare
+                                      size={20}
+                                      className="text-brand-emerald shrink-0"
+                                    />
+                                  ) : (
+                                    <Square
+                                      size={20}
+                                      className="text-slate-400 shrink-0"
+                                    />
+                                  )}
+                                  <span
+                                    className={`min-w-0 ${
+                                      item.outOfStock ? "line-through opacity-60" : ""
+                                    }`}
                                   >
-                                    {item.separated ? (
-                                      <CheckSquare
-                                        size={17}
-                                        className="text-brand-emerald"
-                                      />
-                                    ) : (
-                                      <Square size={17} className="text-slate-400" />
-                                    )}
-                                  </button>
-                                  <span className={item.outOfStock ? "line-through opacity-60" : ""}>
-                                    {item.emoji} {item.fruitName}
+                                    <span>
+                                      {item.emoji} {item.fruitName}
+                                    </span>
                                     {item.outOfStock && (
                                       <span className="ml-1.5 inline-block text-[10px] font-extrabold px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 no-underline">
                                         Em falta (R$ 0)
@@ -475,22 +825,25 @@ export function SeparationBillingTab({
                                       </span>
                                     ) : null}
                                   </span>
-                                </div>
+                                </button>
+
                                 <button
                                   type="button"
-                                  onClick={() => handleToggleItemOutOfStock(order, item)}
+                                  onClick={() =>
+                                    handleToggleItemOutOfStock(order, item)
+                                  }
                                   title={
                                     item.outOfStock
                                       ? "Desmarcar 'Em falta' neste pedido"
                                       : "Marcar 'Em falta' somente neste pedido"
                                   }
-                                  className={`p-1 rounded-lg border shrink-0 transition ${
+                                  className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 touch-manipulation cursor-pointer transition ${
                                     item.outOfStock
                                       ? "bg-rose-100 border-rose-300 text-rose-700"
                                       : "border-transparent text-slate-300 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50"
                                   }`}
                                 >
-                                  <Ban size={13} />
+                                  <Ban size={14} />
                                 </button>
                               </div>
                             </td>
@@ -517,9 +870,12 @@ export function SeparationBillingTab({
                                     : ""
                                 }
                                 placeholder={pendingScale ? "Pesar kg" : "0,00"}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") e.currentTarget.blur();
+                                }}
                                 onBlur={(e) =>
                                   handleItemFieldBlur(
-                                    order,
+                                    order.id,
                                     item,
                                     "actualQty",
                                     e.target.value
@@ -535,7 +891,7 @@ export function SeparationBillingTab({
 
                             {sheetMode === "pessoal" && (
                               <>
-                                {/* Custo/KG (Auto from CEASA batch, or editable inline!) */}
+                                {/* Custo/KG */}
                                 <td className="py-2 px-2 text-center bg-purple-50/40">
                                   <input
                                     type="text"
@@ -547,9 +903,12 @@ export function SeparationBillingTab({
                                         : ""
                                     }
                                     placeholder="Custo"
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") e.currentTarget.blur();
+                                    }}
                                     onBlur={(e) =>
                                       handleItemFieldBlur(
-                                        order,
+                                        order.id,
                                         item,
                                         "customUnitCost",
                                         e.target.value
@@ -580,9 +939,12 @@ export function SeparationBillingTab({
                                     : ""
                                 }
                                 placeholder="R$"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") e.currentTarget.blur();
+                                }}
                                 onBlur={(e) =>
                                   handleItemFieldBlur(
-                                    order,
+                                    order.id,
                                     item,
                                     "unitPrice",
                                     e.target.value
@@ -613,7 +975,7 @@ export function SeparationBillingTab({
                         );
                       })}
 
-                      {/* TOTAIS Row (Just like Excel!) */}
+                      {/* TOTAIS Row */}
                       <tr className="bg-slate-100 font-extrabold text-xs border-t-2 border-slate-300">
                         <td colSpan={4} className="py-2.5 px-3 text-slate-800">
                           TOTAIS DO PEDIDO
@@ -650,7 +1012,7 @@ export function SeparationBillingTab({
                   </table>
                 </div>
 
-                {/* MOBILE CARDS FOR EACH ITEM (Zero Horizontal Scroll, All Pessoal/Clientes Fields!) */}
+                {/* MOBILE CARDS FOR EACH ITEM */}
                 <div className="lg:hidden p-3.5 space-y-2.5">
                   {order.items.map((item) => {
                     const reqUnit = item.orderUnit || item.unit;
@@ -663,7 +1025,7 @@ export function SeparationBillingTab({
                         : avgCostByFruitId[item.fruitId] ?? null;
 
                     const custoTotal =
-                      !pendingScale && activeCost !== null
+                      !pendingScale && activeCost !== null && !item.outOfStock
                         ? effectiveQty * activeCost
                         : null;
                     const valorTotal =
@@ -686,18 +1048,24 @@ export function SeparationBillingTab({
                             : "border-slate-200 bg-slate-50/70"
                         }`}
                       >
-                        <div
-                          onClick={() => handleToggleItemSeparated(order, item)}
-                          className="flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleItemSeparated(order.id, item.id)
+                            }
+                            className="flex-1 min-h-[42px] flex items-center gap-2.5 min-w-0 text-left touch-manipulation select-none cursor-pointer active:opacity-80"
+                          >
                             {item.separated ? (
                               <CheckSquare
-                                size={20}
+                                size={22}
                                 className="text-brand-emerald shrink-0"
                               />
                             ) : (
-                              <Square size={20} className="text-slate-400 shrink-0" />
+                              <Square
+                                size={22}
+                                className="text-slate-400 shrink-0"
+                              />
                             )}
                             <div className="min-w-0">
                               <p
@@ -721,7 +1089,7 @@ export function SeparationBillingTab({
                                 {item.itemNotes ? ` · ${item.itemNotes}` : ""}
                               </p>
                             </div>
-                          </div>
+                          </button>
 
                           <div className="text-right shrink-0 flex items-center gap-2">
                             <div>
@@ -743,18 +1111,17 @@ export function SeparationBillingTab({
                             </div>
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleItemOutOfStock(order, item);
-                              }}
+                              onClick={() =>
+                                handleToggleItemOutOfStock(order, item)
+                              }
                               title="Marcar/Desmarcar 'Em falta' só neste pedido"
-                              className={`p-1.5 rounded-lg border transition ${
+                              className={`w-9 h-9 rounded-xl border flex items-center justify-center touch-manipulation cursor-pointer transition ${
                                 item.outOfStock
                                   ? "bg-rose-100 border-rose-300 text-rose-700"
                                   : "border-slate-200 text-slate-400 hover:text-rose-600"
                               }`}
                             >
-                              <Ban size={14} />
+                              <Ban size={15} />
                             </button>
                           </div>
                         </div>
@@ -780,9 +1147,12 @@ export function SeparationBillingTab({
                                   : ""
                               }
                               placeholder="0,00"
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") e.currentTarget.blur();
+                              }}
                               onBlur={(e) =>
                                 handleItemFieldBlur(
-                                  order,
+                                  order.id,
                                   item,
                                   "actualQty",
                                   e.target.value
@@ -811,9 +1181,12 @@ export function SeparationBillingTab({
                                     : ""
                                 }
                                 placeholder="R$"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") e.currentTarget.blur();
+                                }}
                                 onBlur={(e) =>
                                   handleItemFieldBlur(
-                                    order,
+                                    order.id,
                                     item,
                                     "customUnitCost",
                                     e.target.value
@@ -838,9 +1211,12 @@ export function SeparationBillingTab({
                                   : ""
                               }
                               placeholder="R$"
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") e.currentTarget.blur();
+                              }}
                               onBlur={(e) =>
                                 handleItemFieldBlur(
-                                  order,
+                                  order.id,
                                   item,
                                   "unitPrice",
                                   e.target.value
@@ -898,7 +1274,7 @@ export function SeparationBillingTab({
                     <button
                       type="button"
                       onClick={() => handleSendWhatsApp(order)}
-                      className="sm:col-span-2 h-11 px-4 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-2xs transition"
+                      className="sm:col-span-2 h-11 px-4 rounded-xl bg-[#1FAF5A] hover:bg-[#17944A] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-2xs touch-manipulation select-none cursor-pointer active:scale-[0.99] transition"
                     >
                       <Send size={15} />
                       Enviar Conta + Pix no WhatsApp
@@ -907,7 +1283,7 @@ export function SeparationBillingTab({
                     <button
                       type="button"
                       onClick={() => handleCopyBill(order)}
-                      className="h-11 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5"
+                      className="h-11 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation select-none cursor-pointer active:scale-[0.99] transition"
                     >
                       {copiedId === order.id ? <Check size={14} /> : <Copy size={14} />}
                       {copiedId === order.id ? "Copiado!" : "Copiar Conta"}
@@ -917,14 +1293,8 @@ export function SeparationBillingTab({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        updateOrderPatch(order.id, {
-                          paymentStatus:
-                            order.paymentStatus === "paid" ? "unpaid" : "paid",
-                          paymentMethod: order.paymentStatus === "paid" ? null : "pix",
-                        })
-                      }
-                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                      onClick={() => handleTogglePaid(order)}
+                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
                         order.paymentStatus === "paid"
                           ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
                           : "bg-amber-100 hover:bg-amber-200 text-amber-950"
@@ -936,13 +1306,8 @@ export function SeparationBillingTab({
 
                     <button
                       type="button"
-                      onClick={() =>
-                        updateOrderPatch(order.id, {
-                          status:
-                            order.status === "delivered" ? "separated" : "delivered",
-                        })
-                      }
-                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                      onClick={() => handleToggleDelivered(order)}
+                      className={`h-10 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation select-none cursor-pointer active:scale-[0.98] transition ${
                         order.status === "delivered"
                           ? "bg-brand-leaf text-white"
                           : "border border-slate-300 hover:bg-slate-100 text-slate-700"
