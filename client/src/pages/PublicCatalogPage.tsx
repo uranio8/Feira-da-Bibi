@@ -12,6 +12,8 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  Copy,
+  Check,
 } from "lucide-react";
 import {
   apiRequest,
@@ -254,6 +256,8 @@ export function PublicCatalogPage() {
     );
   }
 
+  const [copiedConfirmMsg, setCopiedConfirmMsg] = useState(false);
+
   // Order Confirmation Screen
   if (submittedOrder) {
     const confirmLines = [
@@ -295,6 +299,19 @@ export function PublicCatalogPage() {
           >
             <Send size={16} />
             Enviar Confirmação no WhatsApp da Bibi
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(confirmLines);
+              setCopiedConfirmMsg(true);
+              setTimeout(() => setCopiedConfirmMsg(false), 2500);
+            }}
+            className="w-full h-10 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center gap-1.5"
+          >
+            {copiedConfirmMsg ? <Check size={14} /> : <Copy size={14} />}
+            {copiedConfirmMsg ? "Mensagem copiada!" : "Copiar mensagem do pedido"}
           </button>
 
           <button

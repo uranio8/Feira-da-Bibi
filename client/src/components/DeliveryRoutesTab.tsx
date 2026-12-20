@@ -66,6 +66,7 @@ import {
   apiRequest,
   buildCustomerBillWhatsApp,
   formatCurrency,
+  buildWhatsAppUrl,
   openWhatsAppChat,
   parseDecimalInput,
 } from "@/lib/api";
@@ -886,7 +887,7 @@ export function DeliveryRoutesTab({
     const fullText = lines.join("\n").trim();
     navigator.clipboard.writeText(fullText);
     window.open(
-      `https://wa.me/?text=${encodeURIComponent(fullText)}`,
+      buildWhatsAppUrl(null, fullText),
       "_blank",
       "noopener,noreferrer"
     );

@@ -25,6 +25,7 @@ import {
   AdminStateResponse,
   apiRequest,
   buildExecutiveSummaryWhatsApp,
+  buildWhatsAppUrl,
   compressImageToDataUrl,
   formatCurrency,
   formatDateBR,
@@ -1027,7 +1028,7 @@ export function OverviewTab({
                   /* fallback abaixo */
                 }
                 window.open(
-                  `https://wa.me/?text=${encodeURIComponent(text)}`,
+                  buildWhatsAppUrl(null, text),
                   "_blank",
                   "noopener,noreferrer"
                 );

@@ -141,10 +141,75 @@ export function cleanWhatsAppNumber(phone: string): string | null {
   return digits.startsWith("55") ? digits : `55${digits}`;
 }
 
+const DESKTOP_BMP_EMOJI_MAP: Record<string, string> = {
+  "✅": "✓",
+  "✔": "✓",
+  "❌": "✕",
+  "🚫": "✕",
+  "⚠️": "⚠",
+  "⚠": "⚠",
+  "⭐": "★",
+  "🌟": "★",
+  "🚚": "▸",
+  "🏪": "▸",
+  "📍": "▸",
+  "🧭": "▸",
+  "💰": "▪",
+  "💵": "▪",
+  "💳": "▪",
+  "🔑": "▪",
+  "📦": "▪",
+  "📋": "▪",
+  "🛒": "▪",
+  "📲": "▪",
+  "👤": "•",
+};
+
+/**
+ * WhatsApp Desktop on Windows corrupts 4-byte astral-plane emojis (surrogate pairs)
+ * passed via `wa.me` / `whatsapp://` query strings into U+FFFD (``).
+ * On desktop browsers, map key structural emojis to safe BMP symbols and strip remaining
+ * astral-plane emojis cleanly while keeping mobile links 100% intact.
+ */
+export function sanitizeWhatsAppTextForDesktop(text: string): string {
+  let out = text;
+  for (const [emoji, bmp] of Object.entries(DESKTOP_BMP_EMOJI_MAP)) {
+    out = out.split(emoji).join(bmp);
+  }
+  return out
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "")
+    .replace(/\uFE0F|\u200D/g, "")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^(\s*•)\s{2,}/, "$1 ")
+        .replace(/^\s+([*•▸▪✓✕⚠★])/, "$1")
+        .replace(/ {2,}/g, " ")
+        .trimEnd()
+    )
+    .join("\n");
+}
+
+export function isMobileUserAgent(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent
+  );
+}
+
+export function buildWhatsAppUrl(phone: string | null, text: string): string {
+  const safeText = isMobileUserAgent()
+    ? text
+    : sanitizeWhatsAppTextForDesktop(text);
+  const clean = phone ? cleanWhatsAppNumber(phone) : null;
+  const base = clean ? `https://wa.me/${clean}` : "https://wa.me/";
+  return `${base}?text=${encodeURIComponent(safeText)}`;
+}
+
 export function openWhatsAppChat(phone: string, text: string): boolean {
   const clean = cleanWhatsAppNumber(phone);
   if (!clean) return false;
-  const url = `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  const url = buildWhatsAppUrl(clean, text);
   window.open(url, "_blank", "noopener,noreferrer");
   return true;
 }
