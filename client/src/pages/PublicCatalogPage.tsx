@@ -84,6 +84,7 @@ export function PublicCatalogPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [submittedOrder, setSubmittedOrder] = useState<any | null>(null);
+  const [copiedConfirmMsg, setCopiedConfirmMsg] = useState(false);
 
   useEffect(() => {
     apiRequest<CatalogPayload>("/api/public/catalog")
@@ -255,8 +256,6 @@ export function PublicCatalogPage() {
       </div>
     );
   }
-
-  const [copiedConfirmMsg, setCopiedConfirmMsg] = useState(false);
 
   // Order Confirmation Screen
   if (submittedOrder) {
