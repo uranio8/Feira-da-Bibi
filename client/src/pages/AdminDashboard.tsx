@@ -40,6 +40,7 @@ export function AdminDashboard() {
   const [authenticated, setAuthenticated] = useState<boolean>(!!getAuthToken());
   const [state, setState] = useState<AdminStateResponse | null>(null);
   const [online, setOnline] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string>("");
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [moreSubTab, setMoreSubTab] = useState<"catalog" | "settings">("catalog");
   const [toast, setToast] = useState<{
@@ -81,12 +82,16 @@ export function AdminDashboard() {
       }
       setState(data);
       setOnline(true);
+      setLoadError("");
       setAuthenticated(true);
-    } catch {
+    } catch (err: any) {
       if (!getAuthToken()) {
         setAuthenticated(false);
       } else {
         setOnline(false);
+        setLoadError(
+          err?.message || "Não foi possível conectar ao servidor da Feira da Bibi."
+        );
       }
     }
   }, []);
@@ -218,11 +223,46 @@ export function AdminDashboard() {
   if (!state || !analytics) {
     return (
       <div className="min-h-screen bg-brand-cream flex items-center justify-center p-6">
-        <div className="text-center space-y-3">
-          <div className="mx-auto w-12 h-12 rounded-full border-4 border-brand-leaf border-t-transparent animate-spin" />
-          <p className="text-sm font-bold text-slate-600">
-            Carregando painel da Feira da Bibi...
-          </p>
+        <div className="text-center space-y-3 max-w-sm">
+          {online === false ? (
+            <div className="bg-white rounded-3xl border border-red-200 p-6 shadow-md space-y-3">
+              <p className="text-sm font-extrabold text-red-700">
+                Erro ao carregar o painel
+              </p>
+              <p className="text-xs text-slate-600">
+                {loadError || "Verifique sua conexão e tente novamente."}
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnline(null);
+                    fetchState(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-brand-leaf text-white text-xs font-bold"
+                >
+                  Tentar novamente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthToken(null);
+                    setAuthenticated(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold"
+                >
+                  Voltar ao Login
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="mx-auto w-12 h-12 rounded-full border-4 border-brand-leaf border-t-transparent animate-spin" />
+              <p className="text-sm font-bold text-slate-600">
+                Carregando painel da Feira da Bibi...
+              </p>
+            </>
+          )}
         </div>
       </div>
     );

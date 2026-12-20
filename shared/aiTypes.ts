@@ -1,4 +1,4 @@
-import { ExtraExpense, LearnedIntent, SaleUnit } from "./schema";
+import { ExtraExpense, LearnedIntent, SaleUnit } from "./schema.js";
 
 export type AiActionType =
   | "purchase_created"

@@ -5,7 +5,7 @@ import {
   OrderItem,
   roundCurrency,
   SaleUnit,
-} from "./schema";
+} from "./schema.js";
 
 export interface RouteGeoNode {
   index: number; // 0 = origin, 1..K = delivery stops

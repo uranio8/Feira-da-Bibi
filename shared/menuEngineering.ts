@@ -8,8 +8,8 @@ import {
   PurchaseBatch,
   WasteRecord,
   roundCurrency,
-} from "./schema";
-import { computeFairAnalytics } from "./analytics";
+} from "./schema.js";
+import { computeFairAnalytics } from "./analytics.js";
 
 export type MenuAnalysisScope = "active_fair" | "all_fairs";
 export type MenuQuadrant = "star" | "workhorse" | "puzzle" | "dog" | "inactive";
