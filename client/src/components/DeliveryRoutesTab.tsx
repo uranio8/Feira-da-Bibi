@@ -15,15 +15,20 @@ import {
   Copy,
   DollarSign,
   ExternalLink,
+  FileDown,
   Fuel,
   Loader2,
   MapPin,
   Navigation,
   Pencil,
+  PictureInPicture2,
+  Pin,
+  Play,
   Plus,
   Route,
   Save,
   Send,
+  Share2,
   Snowflake,
   Sparkles,
   Trash2,
@@ -39,9 +44,16 @@ import {
   FeeRoundingMode,
   FeeSplitMode,
   Order,
+  PreferredNavApp,
   roundCurrency,
   SALE_UNIT_SHORT,
 } from "@shared/schema";
+import {
+  launchExternalGpsNavigation,
+  openDeliveryPictureInPicture,
+  saveActiveDeliverySession,
+} from "@/lib/activeDeliverySession";
+import { exportRouteManifestPdf } from "@/lib/routePdfAndStatusCard";
 import {
   computeRouteMetricsAndFairFees,
   OptimizeRouteResponse,
@@ -400,13 +412,21 @@ export function DeliveryRoutesTab({
     setManualStopOrder(null);
   }, [activeFair.id]);
 
-  // Inline address editor
+  // Inline address & GPS Pin editor
   const [editingAddrOrderId, setEditingAddrOrderId] = useState<string | null>(
     null
   );
   const [editAddrText, setEditAddrText] = useState("");
   const [editNeighText, setEditNeighText] = useState("");
+  const [editPinLinkText, setEditPinLinkText] = useState("");
   const [savingAddr, setSavingAddr] = useState(false);
+
+  // "Começar Entregas" GPS Launcher Modal
+  const [startRunModalOpen, setStartRunModalOpen] = useState(false);
+  const [preferredNavApp, setPreferredNavApp] = useState<PreferredNavApp>(
+    state.settings.preferredNavApp || "waze"
+  );
+  const [exportingRoutePdf, setExportingRoutePdf] = useState(false);
 
   // Calculated Route Result + Trunk Guide + Street Driver Mode
   const [calculating, setCalculating] = useState(false);
@@ -644,14 +664,233 @@ export function DeliveryRoutesTab({
           neighborhood: editNeighText.trim(),
         }),
       });
+      if (editPinLinkText.trim()) {
+        await apiRequest("/api/admin/routes/pin-stop", {
+          method: "POST",
+          body: JSON.stringify({
+            orderId,
+            rawLocation: editPinLinkText.trim(),
+          }),
+        });
+      }
       await onRefresh();
       setEditingAddrOrderId(null);
-      notify("Endereço do cliente atualizado!");
+      setEditPinLinkText("");
+      notify(
+        editPinLinkText.trim()
+          ? "Endereço e pino exato do mapa salvos no cliente!"
+          : "Endereço do cliente atualizado!"
+      );
     } catch (err: any) {
       notify(err?.message || "Erro ao salvar endereço.", "error");
     } finally {
       setSavingAddr(false);
     }
+  }
+
+  async function handleClearOrderPin(orderId: string) {
+    try {
+      await apiRequest("/api/admin/routes/pin-stop", {
+        method: "POST",
+        body: JSON.stringify({ orderId, clear: true }),
+      });
+      await onRefresh();
+      notify("Pino fixo removido deste cliente.");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao remover pino.", "error");
+    }
+  }
+
+  async function handleStartDeliveriesRun(
+    chosenApp: PreferredNavApp,
+    withFloatingPip: boolean
+  ) {
+    if (!routeData || !computedSummary || computedSummary.stopFees.length === 0) {
+      return;
+    }
+    setPreferredNavApp(chosenApp);
+    apiRequest("/api/admin/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ preferredNavApp: chosenApp }),
+    }).catch(() => {});
+
+    const stops = computedSummary.stopFees
+      .map((sf) => {
+        const n = routeData.nodes[sf.nodeIndex];
+        if (!n) return null;
+        return {
+          orderId: sf.orderId,
+          stopNumber: sf.stopNumber,
+          lat: n.lat,
+          lon: n.lon,
+          etaHHMM: sf.etaHHMM,
+        };
+      })
+      .filter(Boolean) as Array<{
+      orderId: string;
+      stopNumber: number;
+      lat: number;
+      lon: number;
+      etaHHMM?: string | null;
+    }>;
+
+    if (stops.length === 0) return;
+
+    const firstUndelivered = stops.findIndex((st) => {
+      const ord = deliveryOrders.find((o) => o.id === st.orderId);
+      return ord && ord.status !== "delivered";
+    });
+    const startIdx = firstUndelivered >= 0 ? firstUndelivered : 0;
+    const firstStop = stops[startIdx];
+    const firstOrder = deliveryOrders.find((o) => o.id === firstStop.orderId);
+
+    saveActiveDeliverySession({
+      fairId: activeFair.id,
+      startedAt: new Date().toISOString(),
+      navApp: chosenApp,
+      currentIndex: startIdx,
+      stops,
+    });
+
+    setStartRunModalOpen(false);
+
+    if (withFloatingPip && firstOrder) {
+      const totals = computeOrderTotals(firstOrder, avgCostByFruitId);
+      const frag = summarizeOrderFragility(firstOrder.items);
+      const fragileBadge = [
+        frag.hasThermal ? "❄️ Caixa Térmica" : "",
+        frag.hasFragile ? "🍓 Frágil" : "",
+      ]
+        .filter(Boolean)
+        .join(" • ");
+
+      await openDeliveryPictureInPicture(
+        {
+          stopIndex: startIdx,
+          totalStops: stops.length,
+          customerName: firstOrder.customerName,
+          addressLine: [firstOrder.address, firstOrder.neighborhood]
+            .filter(Boolean)
+            .join(" · "),
+          etaHHMM: firstStop.etaHHMM,
+          isPaid: firstOrder.paymentStatus === "paid",
+          totalAmountBRL: totals.total,
+          delivered: firstOrder.status === "delivered",
+          navApp: chosenApp,
+          fragileBadge: fragileBadge || undefined,
+        },
+        {
+          onOpenGps: () =>
+            launchExternalGpsNavigation(
+              chosenApp,
+              firstStop.lat,
+              firstStop.lon
+            ),
+          onNotifyOnWay: () =>
+            handleSendOnMyWayWhatsApp(
+              firstOrder,
+              firstStop.stopNumber,
+              firstStop.etaHHMM || null
+            ),
+          onMarkPaid: () => handleDriverMarkPaid(firstOrder),
+          onDeliveredAndNext: () => handleDriverMarkDeliveredAndNext(firstOrder),
+          onPrev: () => {},
+          onNext: () => {},
+        }
+      );
+    }
+
+    // Redirect straight to Waze or Google Maps native app with turn-by-turn route!
+    launchExternalGpsNavigation(chosenApp, firstStop.lat, firstStop.lon);
+    notify(
+      `🚀 Entregas iniciadas no ${
+        chosenApp === "waze" ? "Waze" : "Google Maps"
+      }! O botão flutuante da Feira da Bibi já está ativo.`
+    );
+  }
+
+  async function handleExportRoutePdf() {
+    if (!computedSummary || !routeData) return;
+    setExportingRoutePdf(true);
+    try {
+      const ordersById: Record<string, Order> = {};
+      const appliedFeesByOrderId: Record<string, number> = {};
+      for (const ord of deliveryOrders) {
+        ordersById[ord.id] = ord;
+        appliedFeesByOrderId[ord.id] =
+          parseDecimalInput(customFeesByOrder[ord.id] || "") ?? ord.deliveryFee;
+      }
+      await exportRouteManifestPdf({
+        storeName: state.settings.storeName,
+        fair: activeFair,
+        originAddress: routeData.nodes[0]?.address || originAddress,
+        departureTime,
+        summary: computedSummary,
+        ordersById,
+        appliedFeesByOrderId,
+      });
+      notify("📄 Folha de Rota (PDF) baixada com sucesso!");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao gerar PDF da rota.", "error");
+    } finally {
+      setExportingRoutePdf(false);
+    }
+  }
+
+  function handleShareRouteWithDriverWhatsApp() {
+    if (!computedSummary || !routeData) return;
+    const lines: string[] = [
+      `🚚 *ROTEIRO DE ENTREGAS — ${state.settings.storeName.toUpperCase()}*`,
+      `📅 ${activeFair.name} · Saída: *${departureTime || "--:--"}* · Total: *${computedSummary.totalDistanceKm
+        .toFixed(1)
+        .replace(".", ",")} km*`,
+      "",
+    ];
+
+    computedSummary.stopFees.forEach((sf) => {
+      const node = routeData.nodes[sf.nodeIndex];
+      const ord = deliveryOrders.find((o) => o.id === sf.orderId);
+      if (!node || !ord) return;
+      const totals = computeOrderTotals(ord, avgCostByFruitId);
+      const frag = summarizeOrderFragility(ord.items);
+      const care = [
+        frag.hasThermal ? "❄️ Térmica" : "",
+        frag.hasFragile ? "🍓 Frágil" : "",
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      const wazeLink = `https://waze.com/ul?ll=${node.lat},${node.lon}&navigate=yes`;
+      const payTxt =
+        ord.paymentStatus === "paid"
+          ? "✅ PAGO"
+          : `💰 COBRAR ${formatCurrency(totals.total)}`;
+
+      lines.push(
+        `*#${sf.stopNumber} — ${ord.customerName}*${
+          sf.etaHHMM ? ` (~${sf.etaHHMM})` : ""
+        }`
+      );
+      lines.push(
+        `📍 ${ord.address}${ord.neighborhood ? ` - ${ord.neighborhood}` : ""}`
+      );
+      if (ord.customerPhone) lines.push(`📞 ${ord.customerPhone}`);
+      lines.push(
+        `${payTxt}${care ? ` · ${care}` : ""} · ${
+          ord.items.filter((i) => !i.outOfStock).length
+        } itens`
+      );
+      lines.push(`🧭 Waze: ${wazeLink}`);
+      lines.push("");
+    });
+
+    const fullText = lines.join("\n").trim();
+    navigator.clipboard.writeText(fullText);
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(fullText)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+    notify("📲 Roteiro completo copiado e aberto para enviar ao entregador!");
   }
 
   async function handleCalculateOptimalRoute() {
@@ -972,6 +1211,25 @@ export function DeliveryRoutesTab({
     }
     return roundCurrency(sum);
   }, [computedSummary, customFeesByOrder]);
+
+  const totalSavedOnOrdersFeesBRL = useMemo(() => {
+    if (!computedSummary) return 0;
+    let sum = 0;
+    for (const s of computedSummary.stopFees) {
+      const ord = deliveryOrders.find((o) => o.id === s.orderId);
+      if (ord) sum += ord.deliveryFee || 0;
+    }
+    return roundCurrency(sum);
+  }, [computedSummary, deliveryOrders]);
+
+  const alreadyLoggedRouteFuelToday = useMemo(() => {
+    return state.expenses.some(
+      (e) =>
+        e.fairId === activeFair.id &&
+        e.category === "freight" &&
+        e.description.toLowerCase().includes("rota de entregas")
+    );
+  }, [state.expenses, activeFair.id]);
 
   const googleMapsUrl = buildFullGoogleMapsRouteUrl();
   const learnedNeighList = state.neighborhoodFees || [];
@@ -1579,6 +1837,11 @@ export function DeliveryRoutesTab({
                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-white border border-slate-200 text-slate-700">
                             Taxa: {formatCurrency(ord.deliveryFee)}
                           </span>
+                          {typeof ord.pinnedLat === "number" && (
+                            <span className="text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-purple-100 text-purple-900">
+                              📍 Pino Fixo
+                            </span>
+                          )}
                         </div>
                         {missingAddr ? (
                           <p className="text-[11px] font-bold text-rose-600 mt-0.5">
@@ -1622,8 +1885,14 @@ export function DeliveryRoutesTab({
                           setEditingAddrOrderId(isEditingAddr ? null : ord.id);
                           setEditAddrText(ord.address || "");
                           setEditNeighText(ord.neighborhood || "");
+                          setEditPinLinkText(
+                            typeof ord.pinnedLat === "number" &&
+                              typeof ord.pinnedLon === "number"
+                              ? `${ord.pinnedLat}, ${ord.pinnedLon}`
+                              : ""
+                          );
                         }}
-                        title="Editar endereço deste pedido"
+                        title="Editar endereço ou colar link/pino do Google Maps"
                         className="p-1.5 rounded-lg text-slate-400 hover:text-brand-leaf hover:bg-white"
                       >
                         <Pencil size={14} />
@@ -1649,6 +1918,24 @@ export function DeliveryRoutesTab({
                           className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
                         />
                       </div>
+                      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                        <input
+                          type="text"
+                          value={editPinLinkText}
+                          onChange={(e) => setEditPinLinkText(e.target.value)}
+                          placeholder="📍 Opcional: Cole link do Google Maps/WhatsApp (@lat,lon) ou -3.7365, -38.5150"
+                          className="flex-1 h-9 px-2.5 rounded-xl border border-purple-300 bg-purple-50/40 text-xs font-mono"
+                        />
+                        {typeof ord.pinnedLat === "number" && (
+                          <button
+                            type="button"
+                            onClick={() => handleClearOrderPin(ord.id)}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 text-[11px] font-bold bg-white"
+                          >
+                            Limpar Pino
+                          </button>
+                        )}
+                      </div>
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
@@ -1663,7 +1950,7 @@ export function DeliveryRoutesTab({
                           onClick={() => handleSaveInlineOrderAddress(ord.id)}
                           className="px-3 py-1 rounded-lg bg-brand-leaf text-white text-xs font-extrabold"
                         >
-                          {savingAddr ? "Salvando..." : "Salvar Endereço"}
+                          {savingAddr ? "Salvando..." : "Salvar Endereço / Pino"}
                         </button>
                       </div>
                     </div>
@@ -1788,12 +2075,82 @@ export function DeliveryRoutesTab({
             </div>
           </div>
 
-          {/* Action Bar: Street Driver Mode + Trunk Loading Guide + Full Google Maps */}
+          {/* Balanço Financeiro Real do Frete + 1-Clique Lançar Gasolina na Feira */}
+          <div
+            className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+              totalSavedOnOrdersFeesBRL >= computedSummary.totalFuelCostBRL
+                ? "bg-emerald-50/80 border-emerald-200"
+                : "bg-amber-50/80 border-amber-300"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="font-extrabold text-slate-900 text-xs sm:text-sm flex items-center gap-1.5 flex-wrap">
+                <Fuel size={15} className="text-brand-leaf" />
+                <span>Balanço Real do Combustível desta Rota:</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono ${
+                    totalSavedOnOrdersFeesBRL >=
+                    computedSummary.totalFuelCostBRL
+                      ? "bg-emerald-200/80 text-emerald-950"
+                      : "bg-amber-200/80 text-amber-950"
+                  }`}
+                >
+                  {totalSavedOnOrdersFeesBRL >= computedSummary.totalFuelCostBRL
+                    ? `Frete se pagou (+${formatCurrency(
+                        totalSavedOnOrdersFeesBRL -
+                          computedSummary.totalFuelCostBRL
+                      )})`
+                    : `Subsidiado do lucro (${formatCurrency(
+                        totalSavedOnOrdersFeesBRL -
+                          computedSummary.totalFuelCostBRL
+                      )})`}
+                </span>
+              </div>
+              <p className="text-slate-600">
+                Taxas já salvas nos pedidos:{" "}
+                <strong className="font-mono text-slate-900">
+                  {formatCurrency(totalSavedOnOrdersFeesBRL)}
+                </strong>{" "}
+                (simuladas:{" "}
+                <strong className="font-mono">
+                  {formatCurrency(totalTypedFeesBRL)}
+                </strong>
+                ) vs Gasolina real:{" "}
+                <strong className="font-mono text-rose-700">
+                  {formatCurrency(computedSummary.totalFuelCostBRL)}
+                </strong>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={loggingFuelExpense}
+              onClick={handleLogRouteFuelAsExpense}
+              className={`h-9 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition ${
+                alreadyLoggedRouteFuelToday
+                  ? "border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50"
+                  : "bg-rose-600 hover:bg-rose-700 text-white shadow-2xs"
+              }`}
+            >
+              <Fuel size={13} />
+              <span>
+                {loggingFuelExpense
+                  ? "Lançando..."
+                  : alreadyLoggedRouteFuelToday
+                  ? "✓ Combustível já lançado (+ Lançar outro)"
+                  : `Lançar ${formatCurrency(
+                      computedSummary.totalFuelCostBRL
+                    )} nos Gastos da Feira`}
+              </span>
+            </button>
+          </div>
+
+          {/* Action Bar: COMEÇAR ENTREGAS (WAZE/MAPS + BOTÃO FLUTUANTE) + PDF + ENTREGADOR + DRIVER MODE */}
           <div className="bg-white rounded-3xl border border-slate-200/80 p-4 sm:p-5 shadow-xs space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900">
-                  🗺️ Mapa & Ferramentas de Rua ({activeFair.name})
+                  🗺️ Mapa & Navegação de Rua ({activeFair.name})
                 </h3>
                 <p className="text-xs text-slate-500">
                   Base: <strong>{routeData.nodes[0]?.resolvedDisplayName}</strong>
@@ -1801,6 +2158,15 @@ export function DeliveryRoutesTab({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setStartRunModalOpen(true)}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-md cursor-pointer transition"
+                >
+                  <Play size={15} fill="currentColor" />
+                  🚀 Começar Entregas (Waze / Maps + Botão Flutuante)
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1817,10 +2183,10 @@ export function DeliveryRoutesTab({
                     );
                     setDriverModeOpen(true);
                   }}
-                  className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition"
+                  className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition"
                 >
                   <Compass size={14} className="text-brand-lime" />
-                  🚘 Abrir Modo Motorista na Rua
+                  🚘 Tela Cheia
                 </button>
 
                 <button
@@ -1833,7 +2199,26 @@ export function DeliveryRoutesTab({
                   }`}
                 >
                   <Box size={14} />
-                  📦 Guia do Porta-Malas
+                  📦 Porta-Malas
+                </button>
+
+                <button
+                  type="button"
+                  disabled={exportingRoutePdf}
+                  onClick={handleExportRoutePdf}
+                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <FileDown size={14} className="text-brand-red" />
+                  {exportingRoutePdf ? "Gerando..." : "Folha PDF"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShareRouteWithDriverWhatsApp}
+                  className="h-9 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Share2 size={13} />
+                  Enviar p/ Entregador
                 </button>
 
                 {manualStopOrder && (
@@ -1842,7 +2227,7 @@ export function DeliveryRoutesTab({
                     onClick={() => setManualStopOrder(null)}
                     className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
-                    Voltar p/ Ordem Ótima
+                    Ordem Ótima
                   </button>
                 )}
 
@@ -1851,10 +2236,10 @@ export function DeliveryRoutesTab({
                     href={googleMapsUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="h-9 px-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
+                    className="h-9 px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
                   >
                     <Navigation size={13} />
-                    Google Maps (Rota Toda)
+                    Rota Toda Maps
                     <ExternalLink size={12} />
                   </a>
                 )}
@@ -2103,16 +2488,57 @@ export function DeliveryRoutesTab({
                                   .replace(".", ",")}{" "}
                                 km
                               </strong>{" "}
-                              · Combustível alocado:{" "}
+                              · Desvio na rota:{" "}
+                              <strong>
+                                +{sf.marginalDetourKm.toFixed(2).replace(".", ",")} km (
+                                {formatCurrency(sf.marginalDetourFuelBRL)})
+                              </strong>{" "}
+                              · Rateio:{" "}
                               <strong>
                                 {formatCurrency(sf.allocatedFuelCostBRL)}
                               </strong>
                             </p>
+                            {!previewTotals.hasMissingCosts &&
+                              sf.marginalDetourFuelBRL >
+                                previewTotals.orderProfit + typedFeeVal && (
+                                <p className="mt-1.5 text-[11px] font-extrabold text-amber-950 bg-amber-100/90 border border-amber-300 rounded-xl px-2.5 py-1 inline-flex items-center gap-1.5">
+                                  <AlertTriangle
+                                    size={13}
+                                    className="text-amber-700 shrink-0"
+                                  />
+                                  <span>
+                                    Desvio come o lucro: esta parada custa{" "}
+                                    {formatCurrency(sf.marginalDetourFuelBRL)} de
+                                    gasolina extra, mas o pedido rende{" "}
+                                    {formatCurrency(
+                                      previewTotals.orderProfit + typedFeeVal
+                                    )}{" "}
+                                    (lucro frutas + taxa). Ajuste a taxa ou
+                                    combine retirada!
+                                  </span>
+                                </p>
+                              )}
                           </div>
                         </div>
 
-                        {/* Reorder + Waze + Google Maps */}
+                        {/* Reorder + Pin + Waze + Google Maps */}
                         <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingAddrOrderId(order.id);
+                              setEditAddrText(order.address || "");
+                              setEditNeighText(order.neighborhood || "");
+                              setEditPinLinkText(
+                                `${node.lat.toFixed(6)}, ${node.lon.toFixed(6)}`
+                              );
+                              window.scrollTo({ top: 320, behavior: "smooth" });
+                            }}
+                            title="Ajustar pino exato ou colar link do Google Maps"
+                            className="h-8 px-2 rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-900 text-[11px] font-extrabold inline-flex items-center gap-1"
+                          >
+                            <Pin size={12} /> Pino
+                          </button>
                           <button
                             type="button"
                             disabled={posIdx === 0}
@@ -2528,6 +2954,101 @@ export function DeliveryRoutesTab({
             </div>
           );
         })()}
+
+      {/* 6. MODAL "COMEÇAR ENTREGAS" (CHOOSE WAZE / GOOGLE MAPS + FLOATING PIP BUTTON) */}
+      {startRunModalOpen && routeData && computedSummary && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-slate-900">
+                  🚀 Começar Entregas na Rua
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Escolha seu aplicativo de GPS preferido. Ao iniciar, o sistema
+                  abre direto o caminho da próxima entrega no aplicativo e ativa
+                  o <strong>Botão / Mini-Janela Flutuante da Feira da Bibi</strong>{" "}
+                  para marcar <em>Estou indo</em>, <em>Pago</em> e{" "}
+                  <em>Entregue → Próxima Parada</em>!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStartRunModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPreferredNavApp("waze")}
+                className={`p-3.5 rounded-2xl border-2 text-left transition ${
+                  preferredNavApp === "waze"
+                    ? "border-cyan-500 bg-cyan-50/70 shadow-xs"
+                    : "border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <div className="text-lg">🟣 Waze</div>
+                <div className="text-xs font-extrabold text-slate-900 mt-1">
+                  Abrir direto no Waze
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Alertas de trânsito e radares em tempo real
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPreferredNavApp("google_maps")}
+                className={`p-3.5 rounded-2xl border-2 text-left transition ${
+                  preferredNavApp === "google_maps"
+                    ? "border-blue-600 bg-blue-50/70 shadow-xs"
+                    : "border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <div className="text-lg">🗺️ Google Maps</div>
+                <div className="text-xs font-extrabold text-slate-900 mt-1">
+                  Abrir no Google Maps
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Navegação curva a curva nativa do Maps
+                </div>
+              </button>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleStartDeliveriesRun(preferredNavApp, true)}
+                className="w-full py-3.5 px-4 rounded-2xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg"
+              >
+                <PictureInPicture2 size={17} />
+                <span>
+                  Iniciar no{" "}
+                  {preferredNavApp === "waze" ? "Waze" : "Google Maps"} + Janela
+                  Flutuante
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStartDeliveriesRun(preferredNavApp, false)}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink size={14} />
+                <span>
+                  Iniciar no{" "}
+                  {preferredNavApp === "waze" ? "Waze" : "Google Maps"} (apenas
+                  botão flutuante interno)
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

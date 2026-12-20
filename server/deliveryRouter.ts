@@ -10,6 +10,7 @@ import {
   applyFeeRounding,
   OptimizeRouteRequest,
   OptimizeRouteResponse,
+  parseLatLonOrGoogleMapsUrl,
   QuickFreightQuoteRequest,
   QuickFreightQuoteResponse,
   RouteGeoNode,
@@ -885,6 +886,47 @@ export async function handleOptimizeDeliveryRoute(
   );
 
   for (const order of targetOrders) {
+    // 1. Check pinned coordinates on the order or on the linked saved customer, or URL pasted in address!
+    const linkedCust = order.customerId
+      ? state.customers.find((c) => c.id === order.customerId)
+      : state.customers.find(
+          (c) => normalizeText(c.name) === normalizeText(order.customerName)
+        );
+    const urlCoords = parseLatLonOrGoogleMapsUrl(order.address);
+    const pinnedLat =
+      typeof order.pinnedLat === "number"
+        ? order.pinnedLat
+        : urlCoords
+        ? urlCoords.lat
+        : typeof linkedCust?.pinnedLat === "number"
+        ? linkedCust.pinnedLat
+        : null;
+    const pinnedLon =
+      typeof order.pinnedLon === "number"
+        ? order.pinnedLon
+        : urlCoords
+        ? urlCoords.lon
+        : typeof linkedCust?.pinnedLon === "number"
+        ? linkedCust.pinnedLon
+        : null;
+
+    if (pinnedLat !== null && pinnedLon !== null) {
+      nodes.push({
+        index: nodes.length,
+        kind: "stop",
+        orderId: order.id,
+        customerName: order.customerName,
+        address: order.address,
+        neighborhood: order.neighborhood,
+        lat: pinnedLat,
+        lon: pinnedLon,
+        resolvedDisplayName: `📍 Pino Exato (${pinnedLat.toFixed(5)}, ${pinnedLon.toFixed(5)})`,
+        precision: "exact",
+        pinned: true,
+      });
+      continue;
+    }
+
     if (!order.address.trim() && !order.neighborhood.trim()) {
       unresolvedStops.push({
         orderId: order.id,

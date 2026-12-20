@@ -53,6 +53,7 @@ export interface FlyerMeta {
 
 export type FeeSplitMode = "proportional" | "direct" | "equal";
 export type FeeRoundingMode = "exact" | "0.5" | "1";
+export type PreferredNavApp = "waze" | "google_maps";
 
 export const GEMINI_MODEL_TIERS = [
   "auto_best",
@@ -112,6 +113,7 @@ export interface AppSettings {
   feeRounding?: FeeRoundingMode;
   defaultDepartureTime?: string;
   avgStopMinutes?: number;
+  preferredNavApp?: PreferredNavApp;
   adminPin: string;
   geminiApiKey?: string;
   geminiModelPreference?: GeminiModelTier;
@@ -160,6 +162,8 @@ export interface Customer {
   phone: string;
   address: string;
   neighborhood: string;
+  pinnedLat?: number | null;
+  pinnedLon?: number | null;
   defaultDeliveryFee: number;
   notes: string;
   createdAt: string;
@@ -220,6 +224,8 @@ export interface Order {
   deliveryShift?: DeliveryShift;
   address: string;
   neighborhood: string;
+  pinnedLat?: number | null;
+  pinnedLon?: number | null;
   deliveryFee: number;
   discount: number;
   status: "pending" | "confirmed" | "separated" | "delivered" | "cancelled";

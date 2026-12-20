@@ -41,6 +41,7 @@ import {
   handleQuickFreightQuote,
   upsertLearnedNeighborhoodEntry,
 } from "./deliveryRouter.js";
+import { parseLatLonOrGoogleMapsUrl } from "../shared/routeTypes.js";
 
 const TOKEN_SECRET =
   process.env.SESSION_SECRET || "feira-da-bibi-secret-key-2026-fortaleza";
@@ -476,6 +477,9 @@ export function registerRoutes(app: Express) {
       }
       if (typeof body.avgStopMinutes === "number" && body.avgStopMinutes >= 0) {
         draft.settings.avgStopMinutes = body.avgStopMinutes;
+      }
+      if (["waze", "google_maps"].includes(body.preferredNavApp)) {
+        draft.settings.preferredNavApp = body.preferredNavApp;
       }
     });
 
@@ -1576,6 +1580,67 @@ export function registerRoutes(app: Express) {
       );
     });
     res.json({ ok: true });
+  });
+
+  app.post("/api/admin/routes/pin-stop", requireAdmin, async (req, res) => {
+    const { orderId, rawLocation, clear } = req.body || {};
+    if (typeof orderId !== "string" || !orderId.trim()) {
+      res.status(400).json({ message: "Informe o pedido." });
+      return;
+    }
+
+    if (clear) {
+      await storage.update((draft) => {
+        const ord = draft.orders.find((o) => o.id === orderId);
+        if (!ord) return;
+        ord.pinnedLat = null;
+        ord.pinnedLon = null;
+        const cust = ord.customerId
+          ? draft.customers.find((c) => c.id === ord.customerId)
+          : draft.customers.find(
+              (c) => normalizeText(c.name) === normalizeText(ord.customerName)
+            );
+        if (cust) {
+          cust.pinnedLat = null;
+          cust.pinnedLon = null;
+        }
+      });
+      res.json({ ok: true, cleared: true });
+      return;
+    }
+
+    const parsed = parseLatLonOrGoogleMapsUrl(String(rawLocation || ""));
+    if (!parsed) {
+      res.status(400).json({
+        message:
+          "Cole um link do Google Maps/WhatsApp (contendo @lat,lon ou ?q=lat,lon) ou coordenadas no formato -3.7365, -38.5150.",
+      });
+      return;
+    }
+
+    let found = false;
+    await storage.update((draft) => {
+      const ord = draft.orders.find((o) => o.id === orderId);
+      if (!ord) return;
+      found = true;
+      ord.pinnedLat = parsed.lat;
+      ord.pinnedLon = parsed.lon;
+      const cust = ord.customerId
+        ? draft.customers.find((c) => c.id === ord.customerId)
+        : draft.customers.find(
+            (c) => normalizeText(c.name) === normalizeText(ord.customerName)
+          );
+      if (cust) {
+        cust.pinnedLat = parsed.lat;
+        cust.pinnedLon = parsed.lon;
+      }
+    });
+
+    if (!found) {
+      res.status(404).json({ message: "Pedido não encontrado." });
+      return;
+    }
+    res.json({ ok: true, lat: parsed.lat, lon: parsed.lon });
   });
 
   // --- BIBI IA (CONVERSATIONAL ASSISTANT FOR CEASA & FINANCIALS) ---

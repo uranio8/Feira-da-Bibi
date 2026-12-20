@@ -35,6 +35,7 @@ import { CatalogSettingsTab } from "@/components/CatalogSettingsTab";
 import { FinancialControlTab } from "@/components/FinancialControlTab";
 import { BibiAiChatTab } from "@/components/BibiAiChatTab";
 import { DeliveryRoutesTab } from "@/components/DeliveryRoutesTab";
+import { FloatingDeliveryWidget } from "@/components/FloatingDeliveryWidget";
 
 export function AdminDashboard() {
   const [authenticated, setAuthenticated] = useState<boolean>(!!getAuthToken());
@@ -691,6 +692,14 @@ export function AdminDashboard() {
           </div>
         )}
       </main>
+
+      {/* Global Floating Delivery Control Pill / Mini-HUD (persists across tabs & syncs with PiP!) */}
+      <FloatingDeliveryWidget
+        state={state}
+        activeFair={activeFair}
+        onOptimisticOrderPatch={applyOptimisticOrderMutation}
+        notify={notify}
+      />
 
       {/* Spacious 5-Tab Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/98 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">

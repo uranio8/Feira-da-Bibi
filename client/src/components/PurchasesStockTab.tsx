@@ -17,7 +17,10 @@ import {
   Scissors,
   X,
   Ban,
+  ImageDown,
+  Zap,
 } from "lucide-react";
+import { downloadReadyStockStoryPng } from "@/lib/routePdfAndStatusCard";
 import {
   AdminStateResponse,
   apiRequest,
@@ -79,10 +82,33 @@ export function PurchasesStockTab({
   const [shoppingSearch, setShoppingSearch] = useState("");
   const [qtyUnitsStr, setQtyUnitsStr] = useState("1");
   const [weightKgStr, setWeightKgStr] = useState("");
+  const [tareKg, setTareKg] = useState<number>(0);
   const [totalPriceStr, setTotalPriceStr] = useState("");
   const [supplier, setSupplier] = useState("");
   const [applySuggestedOnSave, setApplySuggestedOnSave] = useState(true);
   const [savingBatch, setSavingBatch] = useState(false);
+
+  // Shopping list sector filter + inline quick buy drawer
+  const [shoppingCategory, setShoppingCategory] = useState<string>("all");
+  const [onlyMissingFilter, setOnlyMissingFilter] = useState<boolean>(false);
+  const [inlineBuyFruitId, setInlineBuyFruitId] = useState<string | null>(null);
+  const [inlineBuyQtyStr, setInlineBuyQtyStr] = useState("");
+  const [inlineBuyPriceStr, setInlineBuyPriceStr] = useState("");
+  const [inlineBuySupplier, setInlineBuySupplier] = useState("");
+  const [savingInlineBuy, setSavingInlineBuy] = useState(false);
+
+  // Pronta Entrega Story PNG & 1-Click Flash Sale Modal
+  const [generatingStoryPng, setGeneratingStoryPng] = useState(false);
+  const [flashSaleSummary, setFlashSaleSummary] =
+    useState<FruitFairSummary | null>(null);
+  const [flashCustomerName, setFlashCustomerName] = useState("");
+  const [flashCustomerPhone, setFlashCustomerPhone] = useState("");
+  const [flashQtyStr, setFlashQtyStr] = useState("1");
+  const [flashFulfillment, setFlashFulfillment] = useState<
+    "pickup" | "delivery"
+  >("pickup");
+  const [flashPaidNow, setFlashPaidNow] = useState(false);
+  const [savingFlashSale, setSavingFlashSale] = useState(false);
 
   // "Cortar Fruta Já Comprada" inline state
   const wholeFruits = useMemo(
@@ -146,9 +172,71 @@ export function PurchasesStockTab({
     (s) => s.fruit.id === wasteFruitId
   );
 
+  // Historical supplier memory & past price benchmark for selectedFruit
+  const knownSuppliers = useMemo(() => {
+    const forSelected: string[] = [];
+    const others: string[] = [];
+    const seen = new Set<string>();
+    for (const b of state.batches) {
+      const sup = (b.supplier || "").trim();
+      if (!sup) continue;
+      const key = normalizeText(sup);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (b.fruitId === selectedFruit?.id) forSelected.push(sup);
+      else others.push(sup);
+    }
+    return [...forSelected, ...others].slice(0, 20);
+  }, [state.batches, selectedFruit?.id]);
+
+  const selectedFruitHistoryAndCeiling = useMemo(() => {
+    if (!selectedFruit) return null;
+    const marginPct =
+      selectedFruit.targetMarginPercent ?? state.settings.defaultMarginPercent;
+    const maxBuyCeiling =
+      selectedFruit.salePrice && selectedFruit.salePrice > 0
+        ? roundCurrency(selectedFruit.salePrice / (1 + marginPct / 100))
+        : null;
+
+    const pastBatches = state.batches.filter(
+      (b) => b.fruitId === selectedFruit.id
+    );
+    const unitCosts: Array<{ cost: number; supplier: string; fairId: string }> =
+      [];
+    for (const b of pastBatches) {
+      const c =
+        selectedFruit.saleUnit === "kg"
+          ? b.costPerKg
+          : b.costPerUnit ?? b.costPerKg;
+      if (c && c > 0) {
+        unitCosts.push({ cost: c, supplier: b.supplier, fairId: b.fairId });
+      }
+    }
+    const lastEntry = unitCosts[0] || null;
+    const recentSlice = unitCosts.slice(0, 4);
+    const avgRecent =
+      recentSlice.length > 0
+        ? roundCurrency(
+            recentSlice.reduce((acc, x) => acc + x.cost, 0) / recentSlice.length
+          )
+        : null;
+
+    return {
+      marginPct,
+      maxBuyCeiling,
+      lastEntry,
+      avgRecent,
+      samplesCount: unitCosts.length,
+    };
+  }, [selectedFruit, state.batches, state.settings.defaultMarginPercent]);
+
   const liveCalc = useMemo(() => {
     const price = parseDecimalInput(totalPriceStr);
-    const weight = parseDecimalInput(weightKgStr);
+    const rawWeight = parseDecimalInput(weightKgStr);
+    const weight =
+      rawWeight && rawWeight > 0
+        ? Number(Math.max(0.05, rawWeight - tareKg).toFixed(3))
+        : null;
     const units = parseDecimalInput(qtyUnitsStr);
 
     if (!price || price <= 0 || batchMode === "cut") return null;
@@ -172,6 +260,8 @@ export function PurchasesStockTab({
         : null;
 
     return {
+      rawWeight,
+      netWeight: weight,
       costPerKg: costPerKg !== null ? roundCurrency(costPerKg) : null,
       costPerUnit: costPerUnit !== null ? roundCurrency(costPerUnit) : null,
       avgWeightPerUnit,
@@ -181,6 +271,7 @@ export function PurchasesStockTab({
   }, [
     totalPriceStr,
     weightKgStr,
+    tareKg,
     qtyUnitsStr,
     batchMode,
     selectedFruit,
@@ -358,7 +449,7 @@ export function PurchasesStockTab({
     e.preventDefault();
     if (!selectedFruit || !liveCalc) return;
     const price = parseDecimalInput(totalPriceStr)!;
-    const weight = parseDecimalInput(weightKgStr);
+    const weight = liveCalc.netWeight;
     const units = batchMode === "unit" ? parseDecimalInput(qtyUnitsStr) : null;
 
     setSavingBatch(true);
@@ -381,6 +472,7 @@ export function PurchasesStockTab({
       });
       setTotalPriceStr("");
       setWeightKgStr("");
+      setTareKg(0);
       setQtyUnitsStr("1");
       await onRefresh();
       notify(`${selectedFruit.name} salvo nas compras da feira!`);
@@ -388,6 +480,101 @@ export function PurchasesStockTab({
       notify(err.message, "error");
     } finally {
       setSavingBatch(false);
+    }
+  };
+
+  const handleSaveInlineShoppingBuy = async (s: FruitFairSummary) => {
+    const qtyVal = parseDecimalInput(inlineBuyQtyStr);
+    const priceVal = parseDecimalInput(inlineBuyPriceStr);
+    if (!qtyVal || qtyVal <= 0 || !priceVal || priceVal <= 0) {
+      notify("Informe a quantidade/peso comprado e o valor pago.", "error");
+      return;
+    }
+    const isKg = s.fruit.saleUnit === "kg";
+    setSavingInlineBuy(true);
+    try {
+      await apiRequest("/api/admin/batches", {
+        method: "POST",
+        body: JSON.stringify({
+          fairId: activeFair.id,
+          fruitId: s.fruit.id,
+          mode: isKg ? "kg" : "unit",
+          quantityUnits: isKg ? null : qtyVal,
+          weightKg: isKg ? qtyVal : null,
+          totalPrice: priceVal,
+          supplier: inlineBuySupplier.trim(),
+        }),
+      });
+      if (!s.shoppingCheckedOk) {
+        await apiRequest(`/api/admin/fairs/${activeFair.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            shoppingChecked: { [s.fruit.id]: true },
+          }),
+        });
+      }
+      setInlineBuyFruitId(null);
+      setInlineBuyPriceStr("");
+      await onRefresh();
+      notify(`✓ Compra de ${s.fruit.name} lançada direto na lista!`);
+    } catch (err: any) {
+      notify(err?.message || "Erro ao lançar compra rápida.", "error");
+    } finally {
+      setSavingInlineBuy(false);
+    }
+  };
+
+  const handleSaveFlashReadyStockSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!flashSaleSummary) return;
+    const qty = parseDecimalInput(flashQtyStr);
+    if (!flashCustomerName.trim() || !qty || qty <= 0) {
+      notify("Informe o nome do cliente e a quantidade vendida.", "error");
+      return;
+    }
+    setSavingFlashSale(true);
+    try {
+      const unitPrice =
+        flashSaleSummary.activeSalePrice ??
+        flashSaleSummary.suggestedSalePrice ??
+        null;
+      await apiRequest("/api/admin/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          fairId: activeFair.id,
+          customerName: flashCustomerName.trim(),
+          customerPhone: flashCustomerPhone.trim(),
+          orderType: "ready_stock",
+          fulfillmentType: flashFulfillment,
+          deliveryFee:
+            flashFulfillment === "delivery"
+              ? state.settings.defaultDeliveryFee
+              : 0,
+          status: "confirmed",
+          paymentStatus: flashPaidNow ? "paid" : "unpaid",
+          paymentMethod: flashPaidNow ? "pix" : null,
+          notes: "Venda rápida da Pronta Entrega",
+          items: [
+            {
+              fruitId: flashSaleSummary.fruit.id,
+              orderUnit: flashSaleSummary.fruit.saleUnit,
+              orderedQty: qty,
+              actualQty: qty,
+              unitPrice,
+              separated: true,
+            },
+          ],
+        }),
+      });
+      setFlashSaleSummary(null);
+      setFlashCustomerName("");
+      setFlashCustomerPhone("");
+      await onRefresh();
+      notify("⚡ Venda de Pronta Entrega registrada e descontada do saldo!");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao registrar venda rápida.", "error");
+    } finally {
+      setSavingFlashSale(false);
     }
   };
 
@@ -1080,19 +1267,102 @@ export function PurchasesStockTab({
                       </strong>
                     </p>
                   )}
+
+                  {/* Ceasa Price Ceiling Traffic-Light & Historical Box Benchmark */}
+                  {selectedFruit && selectedFruitHistoryAndCeiling && (
+                    <div className="mt-1.5 rounded-xl bg-slate-50 border border-slate-200/90 px-3 py-2 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {selectedFruitHistoryAndCeiling.maxBuyCeiling !==
+                        null ? (
+                          <span className="font-bold text-emerald-900">
+                            🎯 Preço-Teto Ceasa (
+                            {selectedFruitHistoryAndCeiling.marginPct}% mkp):{" "}
+                            <strong className="font-mono text-brand-leaf">
+                              até{" "}
+                              {formatCurrency(
+                                selectedFruitHistoryAndCeiling.maxBuyCeiling
+                              )}
+                              /{SALE_UNIT_SHORT[selectedFruit.saleUnit]}
+                            </strong>
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">
+                            💡 Fruta com preço a definir após a compra
+                          </span>
+                        )}
+
+                        {liveCalc &&
+                          selectedFruitHistoryAndCeiling.maxBuyCeiling !==
+                            null &&
+                          (() => {
+                            const curUnitCost =
+                              selectedFruit.saleUnit === "kg"
+                                ? liveCalc.costPerKg
+                                : liveCalc.costPerUnit;
+                            if (!curUnitCost) return null;
+                            const withinCeiling =
+                              curUnitCost <=
+                              selectedFruitHistoryAndCeiling.maxBuyCeiling *
+                                1.02;
+                            return (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                  withinCeiling
+                                    ? "bg-emerald-100 text-emerald-900"
+                                    : "bg-amber-100 text-amber-950"
+                                }`}
+                              >
+                                {withinCeiling
+                                  ? "🟢 Dentro do teto!"
+                                  : "🟡 Acima do teto (considere ajustar venda)"}
+                              </span>
+                            );
+                          })()}
+                      </div>
+
+                      {selectedFruitHistoryAndCeiling.lastEntry && (
+                        <p className="text-[11px] text-slate-500">
+                          📊 Última compra:{" "}
+                          <strong className="font-mono text-slate-700">
+                            {formatCurrency(
+                              selectedFruitHistoryAndCeiling.lastEntry.cost
+                            )}
+                            /{SALE_UNIT_SHORT[selectedFruit.saleUnit]}
+                          </strong>
+                          {selectedFruitHistoryAndCeiling.lastEntry.supplier
+                            ? ` (${selectedFruitHistoryAndCeiling.lastEntry.supplier})`
+                            : ""}
+                          {selectedFruitHistoryAndCeiling.samplesCount > 1 &&
+                          selectedFruitHistoryAndCeiling.avgRecent
+                            ? ` · Média recente: ${formatCurrency(
+                                selectedFruitHistoryAndCeiling.avgRecent
+                              )}`
+                            : ""}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Fornecedor / Boxe (opcional)
+                    Fornecedor / Boxe (memória automática)
                   </label>
                   <input
                     type="text"
+                    list="ceasa-suppliers-list"
                     value={supplier}
                     onChange={(e) => setSupplier(e.target.value)}
                     placeholder="Ex: Boxe 14 CEASA"
                     className="w-full h-12 px-3.5 rounded-xl border border-slate-300 text-sm"
                   />
+                  {knownSuppliers.length > 0 && (
+                    <datalist id="ceasa-suppliers-list">
+                      {knownSuppliers.map((sup) => (
+                        <option key={sup} value={sup} />
+                      ))}
+                    </datalist>
+                  )}
                 </div>
               </div>
 
@@ -1195,6 +1465,40 @@ export function PurchasesStockTab({
                       </span>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Quick Plastic Crate Tare Discount Pills (-1kg, -1.5kg, -2kg) */}
+              {(batchMode === "kg" || weightKgStr.trim().length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-bold text-slate-600">
+                      ⚖️ Descontar Tara da Caixa Plástica:
+                    </span>
+                    {[0, 1, 1.5, 2].map((tVal) => (
+                      <button
+                        key={tVal}
+                        type="button"
+                        onClick={() => setTareKg(tVal)}
+                        className={`px-2.5 py-1 rounded-lg font-mono font-extrabold text-[11px] transition ${
+                          tareKg === tVal
+                            ? "bg-slate-900 text-white"
+                            : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {tVal === 0
+                          ? "Sem tara"
+                          : `-${String(tVal).replace(".", ",")} kg`}
+                      </button>
+                    ))}
+                  </div>
+                  {tareKg > 0 && liveCalc?.rawWeight && liveCalc.netWeight && (
+                    <span className="font-mono font-bold text-brand-leaf">
+                      Bruto {formatWeightKg(liveCalc.rawWeight)} − Tara{" "}
+                      {formatWeightKg(tareKg)} ={" "}
+                      <strong>{formatWeightKg(liveCalc.netWeight)} reais</strong>
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -1615,30 +1919,68 @@ export function PurchasesStockTab({
             </button>
           </div>
 
-          <div className="relative">
-            <Search
-              size={15}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-            />
-            <input
-              type="text"
-              value={shoppingSearch}
-              onChange={(e) => setShoppingSearch(e.target.value)}
-              placeholder="Pesquisar fruta na lista de compras..."
-              className="w-full h-10 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm"
-            />
-            {shoppingSearch && (
-              <button
-                type="button"
-                onClick={() => setShoppingSearch("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-              >
-                <X size={14} />
-              </button>
-            )}
+          {/* Search + Ceasa Sector/Category Filter Pills */}
+          <div className="space-y-2.5">
+            <div className="relative">
+              <Search
+                size={15}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={shoppingSearch}
+                onChange={(e) => setShoppingSearch(e.target.value)}
+                placeholder="Pesquisar fruta na lista de compras..."
+                className="w-full h-10 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm"
+              />
+              {shoppingSearch && (
+                <button
+                  type="button"
+                  onClick={() => setShoppingSearch("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {[
+                  { id: "all", label: "Todos os Setores" },
+                  { id: "frutas_dia", label: "🍌 Frutas do Dia" },
+                  { id: "tropicais", label: "🥭 Tropicais" },
+                  { id: "citricas", label: "🍊 Cítricas" },
+                  { id: "especiais", label: "🍓 Especiais / Bandejas" },
+                ].map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setShoppingCategory(cat.id)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-extrabold shrink-0 transition ${
+                      shoppingCategory === cat.id
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlyMissingFilter}
+                  onChange={(e) => setOnlyMissingFilter(e.target.checked)}
+                  className="rounded text-brand-leaf focus:ring-brand-leaf"
+                />
+                <span>Mostrar só o que falta comprar</span>
+              </label>
+            </div>
           </div>
 
-          {/* Excel-Style Compact & Mobile-Friendly Table (4 columns fit cleanly on 360px!) */}
+          {/* Excel-Style Compact & Mobile-Friendly Table + 1-Tap Inline Quick Buy */}
           <div className="rounded-2xl border border-slate-200 overflow-hidden">
             <div className="grid grid-cols-12 text-[10px] sm:text-xs font-extrabold uppercase tracking-wider border-b border-slate-200">
               <div className="col-span-5 bg-emerald-100/80 text-emerald-950 px-2.5 sm:px-3.5 py-2.5">
@@ -1647,99 +1989,228 @@ export function PurchasesStockTab({
               <div className="col-span-2 bg-amber-200/85 text-amber-950 px-1.5 py-2.5 text-center">
                 Qtd / kg
               </div>
-              <div className="col-span-3 bg-sky-200/85 text-sky-950 px-1.5 py-2.5 text-center">
+              <div className="col-span-2 bg-sky-200/85 text-sky-950 px-1.5 py-2.5 text-center">
                 Qtd / unid.
               </div>
-              <div className="col-span-2 bg-slate-100 text-slate-700 px-1.5 py-2.5 text-center">
-                OK
+              <div className="col-span-3 bg-slate-100 text-slate-700 px-1.5 py-2.5 text-center">
+                Lançar / OK
               </div>
             </div>
 
             <div className="divide-y divide-slate-200/70">
               {fruitSummaries
-                .filter((s) =>
-                  !shoppingSearch.trim()
-                    ? true
-                    : normalizeText(s.fruit.name).includes(
-                        normalizeText(shoppingSearch)
-                      )
-                )
+                .filter((s) => {
+                  if (
+                    shoppingCategory !== "all" &&
+                    s.fruit.category !== shoppingCategory
+                  ) {
+                    return false;
+                  }
+                  if (
+                    onlyMissingFilter &&
+                    !(
+                      (s.orderedKg > 0 ||
+                        s.orderedUnits > 0 ||
+                        s.missingToBuyQty > 0) &&
+                      !s.shoppingCheckedOk
+                    )
+                  ) {
+                    return false;
+                  }
+                  if (shoppingSearch.trim()) {
+                    return normalizeText(s.fruit.name).includes(
+                      normalizeText(shoppingSearch)
+                    );
+                  }
+                  return true;
+                })
                 .map((s) => {
-                const hasDemand = s.orderedKg > 0 || s.orderedUnits > 0;
-                return (
-                  <div
-                    key={s.fruit.id}
-                    className={`grid grid-cols-12 items-stretch text-xs sm:text-sm transition ${
-                      s.shoppingCheckedOk ? "opacity-65" : ""
-                    }`}
-                  >
-                    <div
-                      onClick={() => jumpToFruitCalculator(s.fruit.id)}
-                      className="col-span-5 bg-emerald-50/70 hover:bg-emerald-100/60 cursor-pointer px-2.5 sm:px-3.5 py-2.5 flex flex-col justify-center min-w-0"
-                      title="Toque para lançar quanto pagou nesta fruta"
-                    >
-                      <span
-                        className={`font-bold text-slate-900 truncate ${
-                          s.shoppingCheckedOk ? "line-through" : ""
+                  const hasDemand = s.orderedKg > 0 || s.orderedUnits > 0;
+                  const isInlineOpen = inlineBuyFruitId === s.fruit.id;
+                  const targetMkp =
+                    s.fruit.targetMarginPercent ??
+                    state.settings.defaultMarginPercent;
+                  const ceiling =
+                    s.fruit.salePrice && s.fruit.salePrice > 0
+                      ? roundCurrency(
+                          s.fruit.salePrice / (1 + targetMkp / 100)
+                        )
+                      : null;
+
+                  return (
+                    <div key={s.fruit.id}>
+                      <div
+                        className={`grid grid-cols-12 items-stretch text-xs sm:text-sm transition ${
+                          s.shoppingCheckedOk ? "opacity-65" : ""
                         }`}
                       >
-                        {s.fruit.emoji} {s.fruit.name}
-                      </span>
-                      {s.boughtQtyInSaleUnit > 0 ? (
-                        <span className="text-[10px] font-semibold text-brand-leaf">
-                          Já lançado: {formatCurrency(s.avgCostInSaleUnit)}/
-                          {SALE_UNIT_SHORT[s.fruit.saleUnit]}
-                        </span>
-                      ) : hasDemand ? (
-                        <span className="text-[10px] text-rose-700 font-semibold">
-                          Toque p/ lançar custo
-                        </span>
-                      ) : null}
-                    </div>
+                        <div
+                          onClick={() => jumpToFruitCalculator(s.fruit.id)}
+                          className="col-span-5 bg-emerald-50/70 hover:bg-emerald-100/60 cursor-pointer px-2.5 sm:px-3.5 py-2.5 flex flex-col justify-center min-w-0"
+                          title="Toque para abrir na calculadora completa"
+                        >
+                          <span
+                            className={`font-bold text-slate-900 truncate ${
+                              s.shoppingCheckedOk ? "line-through" : ""
+                            }`}
+                          >
+                            {s.fruit.emoji} {s.fruit.name}
+                          </span>
+                          {s.boughtQtyInSaleUnit > 0 ? (
+                            <span className="text-[10px] font-semibold text-brand-leaf">
+                              Já lançado: {formatCurrency(s.avgCostInSaleUnit)}/
+                              {SALE_UNIT_SHORT[s.fruit.saleUnit]}
+                            </span>
+                          ) : ceiling ? (
+                            <span className="text-[10px] text-emerald-800 font-semibold">
+                              🎯 Teto: {formatCurrency(ceiling)}/
+                              {SALE_UNIT_SHORT[s.fruit.saleUnit]}
+                            </span>
+                          ) : hasDemand ? (
+                            <span className="text-[10px] text-rose-700 font-semibold">
+                              Pendente de compra
+                            </span>
+                          ) : null}
+                        </div>
 
-                    <div className="col-span-2 bg-amber-100/55 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
-                      {s.orderedKg > 0 ? s.orderedKg : ""}
-                    </div>
+                        <div className="col-span-2 bg-amber-100/55 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
+                          {s.orderedKg > 0 ? s.orderedKg : ""}
+                        </div>
 
-                    <div className="col-span-3 bg-sky-100/60 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
-                      {s.orderedUnits > 0 ? s.orderedUnits : ""}
-                    </div>
+                        <div className="col-span-2 bg-sky-100/60 flex items-center justify-center font-mono font-extrabold text-slate-900 px-1">
+                          {s.orderedUnits > 0 ? s.orderedUnits : ""}
+                        </div>
 
-                    <div className="col-span-2 bg-white flex items-center justify-center gap-1 p-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleToggleShoppingOk(s.fruit.id, s.shoppingCheckedOk)
-                        }
-                        className={`flex-1 h-8 rounded-lg text-xs font-extrabold transition ${
-                          s.shoppingCheckedOk
-                            ? "bg-brand-emerald text-white shadow-2xs"
-                            : hasDemand
-                            ? "border-2 border-slate-300 text-slate-500 hover:border-brand-emerald"
-                            : "border border-slate-200 text-slate-300"
-                        }`}
-                      >
-                        {s.shoppingCheckedOk ? "ok ✓" : "ok"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={markingOutOfStockId === s.fruit.id}
-                        onClick={() =>
-                          handleMarkOutOfStock(
-                            s.fruit.id,
-                            s.fruit.name,
-                            s.fruit.emoji
-                          )
-                        }
-                        title="Faltou na Ceasa: marcar 'Em falta' nos pedidos e ocultar do Cardápio"
-                        className="h-8 px-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-extrabold flex items-center justify-center shrink-0 transition"
-                      >
-                        <Ban size={12} />
-                      </button>
+                        <div className="col-span-3 bg-white flex items-center justify-center gap-1 p-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isInlineOpen) {
+                                setInlineBuyFruitId(null);
+                              } else {
+                                setInlineBuyFruitId(s.fruit.id);
+                                const suggestedQty =
+                                  s.missingToBuyQty > 0
+                                    ? s.missingToBuyQty
+                                    : s.orderedKg > 0
+                                    ? s.orderedKg
+                                    : s.orderedUnits > 0
+                                    ? s.orderedUnits
+                                    : 1;
+                                setInlineBuyQtyStr(
+                                  String(suggestedQty).replace(".", ",")
+                                );
+                                setInlineBuyPriceStr("");
+                              }
+                            }}
+                            title="Lançar compra aqui mesmo sem sair da lista"
+                            className={`h-8 px-2 rounded-lg text-[11px] font-extrabold transition ${
+                              isInlineOpen
+                                ? "bg-slate-900 text-white"
+                                : "bg-emerald-50 border border-emerald-200 text-brand-leaf hover:bg-emerald-100"
+                            }`}
+                          >
+                            +R$
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleShoppingOk(
+                                s.fruit.id,
+                                s.shoppingCheckedOk
+                              )
+                            }
+                            className={`flex-1 h-8 rounded-lg text-xs font-extrabold transition ${
+                              s.shoppingCheckedOk
+                                ? "bg-brand-emerald text-white shadow-2xs"
+                                : hasDemand
+                                ? "border-2 border-slate-300 text-slate-500 hover:border-brand-emerald"
+                                : "border border-slate-200 text-slate-300"
+                            }`}
+                          >
+                            {s.shoppingCheckedOk ? "ok ✓" : "ok"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={markingOutOfStockId === s.fruit.id}
+                            onClick={() =>
+                              handleMarkOutOfStock(
+                                s.fruit.id,
+                                s.fruit.name,
+                                s.fruit.emoji
+                              )
+                            }
+                            title="Faltou na Ceasa: marcar 'Em falta' nos pedidos e ocultar do Cardápio"
+                            className="h-8 px-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-extrabold flex items-center justify-center shrink-0 transition"
+                          >
+                            <Ban size={12} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Inline Quick-Buy Drawer inside Shopping List */}
+                      {isInlineOpen && (
+                        <div className="bg-emerald-50/90 border-t border-emerald-200 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                          <span className="font-extrabold text-emerald-950 shrink-0">
+                            ⚡ Compra rápida ({s.fruit.name}):
+                          </span>
+                          <div className="grid grid-cols-3 sm:flex items-center gap-1.5 flex-1">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={inlineBuyQtyStr}
+                              onChange={(e) =>
+                                setInlineBuyQtyStr(e.target.value)
+                              }
+                              placeholder={`Qtd (${
+                                SALE_UNIT_SHORT[s.fruit.saleUnit]
+                              })`}
+                              className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-white font-mono font-bold sm:w-28"
+                            />
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={inlineBuyPriceStr}
+                              onChange={(e) =>
+                                setInlineBuyPriceStr(e.target.value)
+                              }
+                              placeholder="Total R$"
+                              className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-white font-mono font-bold sm:w-28"
+                            />
+                            <input
+                              type="text"
+                              list="ceasa-suppliers-list"
+                              value={inlineBuySupplier}
+                              onChange={(e) =>
+                                setInlineBuySupplier(e.target.value)
+                              }
+                              placeholder="Boxe (opc.)"
+                              className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-white sm:flex-1"
+                            />
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setInlineBuyFruitId(null)}
+                              className="h-8 px-2.5 rounded-lg text-slate-600 font-bold"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingInlineBuy}
+                              onClick={() => handleSaveInlineShoppingBuy(s)}
+                              className="h-8 px-3 rounded-lg bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold"
+                            >
+                              {savingInlineBuy ? "..." : "Salvar + OK ✓"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -1758,29 +2229,65 @@ export function PurchasesStockTab({
               </p>
             </div>
             {readyStockItems.length > 0 && (
-              <button
-                onClick={() => {
-                  const text = buildReadyStockWhatsApp(
-                    fruitSummaries,
-                    activeFair,
-                    state.settings,
-                    `${window.location.origin}/cardapio`
-                  );
-                  navigator.clipboard.writeText(text).then(() => {
-                    setCopiedReadyStock(true);
-                    notify("Anúncio de Pronta Entrega copiado!");
-                    setTimeout(() => setCopiedReadyStock(false), 2500);
-                  });
-                }}
-                className="w-full sm:w-auto h-10 px-4 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
-              >
-                {copiedReadyStock ? <Check size={15} /> : <Copy size={15} />}
-                <span>
-                  {copiedReadyStock
-                    ? "Anúncio Copiado!"
-                    : "Copiar Lista Pronta Entrega p/ WhatsApp"}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={generatingStoryPng}
+                  onClick={async () => {
+                    setGeneratingStoryPng(true);
+                    try {
+                      await downloadReadyStockStoryPng({
+                        storeName: state.settings.storeName,
+                        whatsapp: state.settings.whatsapp,
+                        fairName: activeFair.name,
+                        items: readyStockItems,
+                      });
+                      notify(
+                        "🎨 Arte para Status do WhatsApp / Stories baixada!"
+                      );
+                    } catch (err: any) {
+                      notify(
+                        err?.message || "Erro ao gerar arte de Pronta Entrega.",
+                        "error"
+                      );
+                    } finally {
+                      setGeneratingStoryPng(false);
+                    }
+                  }}
+                  className="w-full sm:w-auto h-10 px-4 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+                >
+                  <ImageDown size={15} />
+                  <span>
+                    {generatingStoryPng
+                      ? "Gerando Arte..."
+                      : "🎨 Baixar Arte p/ Status / Stories"}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const text = buildReadyStockWhatsApp(
+                      fruitSummaries,
+                      activeFair,
+                      state.settings,
+                      `${window.location.origin}/cardapio`
+                    );
+                    navigator.clipboard.writeText(text).then(() => {
+                      setCopiedReadyStock(true);
+                      notify("Anúncio de Pronta Entrega copiado!");
+                      setTimeout(() => setCopiedReadyStock(false), 2500);
+                    });
+                  }}
+                  className="w-full sm:w-auto h-10 px-4 rounded-xl bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  {copiedReadyStock ? <Check size={15} /> : <Copy size={15} />}
+                  <span>
+                    {copiedReadyStock
+                      ? "Anúncio Copiado!"
+                      : "Copiar Texto p/ WhatsApp"}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1811,13 +2318,35 @@ export function PurchasesStockTab({
                         {formatQty(s.availableReadyStockQty, s.fruit.saleUnit)}
                       </span>
                     </div>
-                    <div className="pt-2 border-t border-lime-200/80 flex items-center justify-between text-xs">
-                      <span className="text-slate-600">Preço venda:</span>
-                      <span className="font-mono font-bold text-brand-red">
-                        {salePrice !== null
-                          ? `${formatCurrency(salePrice)}/${SALE_UNIT_SHORT[s.fruit.saleUnit]}`
-                          : "Definir preço"}
-                      </span>
+                    <div className="pt-2 border-t border-lime-200/80 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="text-slate-600">Venda: </span>
+                        <span className="font-mono font-bold text-brand-red">
+                          {salePrice !== null
+                            ? `${formatCurrency(salePrice)}/${SALE_UNIT_SHORT[s.fruit.saleUnit]}`
+                            : "Definir preço"}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFlashSaleSummary(s);
+                          setFlashQtyStr(
+                            String(
+                              Math.min(1, s.availableReadyStockQty)
+                            ).replace(".", ",")
+                          );
+                          setFlashCustomerName("");
+                          setFlashCustomerPhone("");
+                          setFlashFulfillment("pickup");
+                          setFlashPaidNow(false);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-extrabold inline-flex items-center gap-1"
+                      >
+                        <Zap size={12} className="text-amber-300" />
+                        Vender Sobra
+                      </button>
                     </div>
                   </div>
                 );
@@ -2544,6 +3073,127 @@ export function PurchasesStockTab({
             >
               Fechar
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 1-Click Flash Sale Modal ("Vender Sobra da Pronta Entrega") */}
+      {flashSaleSummary && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-slate-900">
+                  ⚡ Venda Expressa — {flashSaleSummary.fruit.emoji}{" "}
+                  {flashSaleSummary.fruit.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Disponível na pronta entrega:{" "}
+                  <strong>
+                    {formatQty(
+                      flashSaleSummary.availableReadyStockQty,
+                      flashSaleSummary.fruit.saleUnit
+                    )}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFlashSaleSummary(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveFlashReadyStockSale}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Nome do Cliente *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={flashCustomerName}
+                  onChange={(e) => setFlashCustomerName(e.target.value)}
+                  placeholder="Ex: Vizinha Carla"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Quantidade (
+                    {SALE_UNIT_SHORT[flashSaleSummary.fruit.saleUnit]}) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={flashQtyStr}
+                    onChange={(e) => setFlashQtyStr(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    WhatsApp (opc.)
+                  </label>
+                  <input
+                    type="tel"
+                    value={flashCustomerPhone}
+                    onChange={(e) => setFlashCustomerPhone(e.target.value)}
+                    placeholder="(85) 9..."
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1 font-bold cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={flashFulfillment === "pickup"}
+                      onChange={() => setFlashFulfillment("pickup")}
+                    />
+                    Retirada
+                  </label>
+                  <label className="inline-flex items-center gap-1 font-bold cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={flashFulfillment === "delivery"}
+                      onChange={() => setFlashFulfillment("delivery")}
+                    />
+                    Entrega
+                  </label>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 font-bold text-emerald-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={flashPaidNow}
+                    onChange={(e) => setFlashPaidNow(e.target.checked)}
+                    className="rounded text-brand-leaf"
+                  />
+                  Já pagou Pix
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingFlashSale}
+                className="w-full h-11 rounded-2xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs shadow-md disabled:opacity-50"
+              >
+                {savingFlashSale
+                  ? "Registrando..."
+                  : "Confirmar Venda e Descontar Saldo"}
+              </button>
+            </form>
           </div>
         </div>
       )}

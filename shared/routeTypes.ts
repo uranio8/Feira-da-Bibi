@@ -18,6 +18,7 @@ export interface RouteGeoNode {
   lon: number;
   resolvedDisplayName: string;
   precision: "exact" | "street" | "neighborhood";
+  pinned?: boolean;
 }
 
 export interface UnresolvedRouteStop {
@@ -111,6 +112,8 @@ export interface ComputedStopFee {
   extraStopCostBRL: number;
   rawSuggestedFeeBRL: number;
   suggestedFeeBRL: number;
+  marginalDetourKm: number;
+  marginalDetourFuelBRL: number;
   etaHHMM: string | null;
 }
 
@@ -139,6 +142,60 @@ export function applyFeeRounding(
     return Math.max(0.5, Math.round(rawVal * 2) / 2);
   }
   return roundCurrency(rawVal);
+}
+
+/**
+ * Extracts exact latitude & longitude from raw "-3.73, -38.52" coordinates OR
+ * WhatsApp / Google Maps / Waze location URLs (@lat,lon | ?q=lat,lon | ll=lat,lon | !3dlat!4dlon).
+ */
+export function parseLatLonOrGoogleMapsUrl(
+  rawInput: string
+): { lat: number; lon: number } | null {
+  const s = (rawInput || "").trim();
+  if (!s) return null;
+
+  const isValidCoord = (lat: number, lon: number) =>
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180 &&
+    (Math.abs(lat) > 0.01 || Math.abs(lon) > 0.01);
+
+  // 1. Google Maps !3dLAT!4dLON pin marker (exact pin rather than viewport center)
+  const bangMatch = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  if (bangMatch) {
+    const lat = Number(bangMatch[1]);
+    const lon = Number(bangMatch[2]);
+    if (isValidCoord(lat, lon)) return { lat, lon };
+  }
+
+  // 2. Query params ?q=LAT,LON or ll=LAT,LON or destination=LAT,LON or geo:LAT,LON or @LAT,LON
+  const urlPatterns = [
+    /[?&](?:q|query|ll|daddr|destination|center)=(-?\d+\.\d+)(?:%2C|,|\s)+(-?\d+\.\d+)/i,
+    /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+    /geo:(-?\d+\.\d+),(-?\d+\.\d+)/i,
+    /maps\/search\/(-?\d+\.\d+)[,\s+]+(-?\d+\.\d+)/i,
+  ];
+  for (const pat of urlPatterns) {
+    const m = s.match(pat);
+    if (m) {
+      const lat = Number(m[1]);
+      const lon = Number(m[2]);
+      if (isValidCoord(lat, lon)) return { lat, lon };
+    }
+  }
+
+  // 3. Direct coordinate pair "-3.7365, -38.5150"
+  const direct = s.match(/^\s*(-?\d{1,2}\.\d{3,})\s*[,;/\s]\s*(-?\d{1,3}\.\d{3,})\s*$/);
+  if (direct) {
+    const lat = Number(direct[1]);
+    const lon = Number(direct[2]);
+    if (isValidCoord(lat, lon)) return { lat, lon };
+  }
+
+  return null;
 }
 
 export function parseTimeHHMMToMinutes(hhmm?: string): number | null {
@@ -345,6 +402,30 @@ export function computeRouteMetricsAndFairFees(params: {
       const rawFee = roundCurrency(allocatedFuel + extraPerStop);
       const suggested = applyFeeRounding(rawFee, rounding);
 
+      // Marginal detour km & fuel cost added specifically by visiting this stop
+      const prevNodeIdx = i === 0 ? 0 : orderedStopNodeIndices[i - 1];
+      const nextNodeIdx =
+        i < orderedStopNodeIndices.length - 1
+          ? orderedStopNodeIndices[i + 1]
+          : includeReturnToOrigin
+          ? 0
+          : null;
+      const distIn = distanceKmMatrix[prevNodeIdx]?.[nodeIdx] ?? 0;
+      const marginalDetourKm =
+        nextNodeIdx !== null
+          ? Number(
+              Math.max(
+                0,
+                distIn +
+                  (distanceKmMatrix[nodeIdx]?.[nextNodeIdx] ?? 0) -
+                  (distanceKmMatrix[prevNodeIdx]?.[nextNodeIdx] ?? 0)
+              ).toFixed(2)
+            )
+          : Number(Math.max(0, distIn).toFixed(2));
+      const marginalDetourFuelBRL = roundCurrency(
+        marginalDetourKm * costPerKmBRL
+      );
+
       return {
         nodeIndex: nodeIdx,
         stopNumber: i + 1,
@@ -359,6 +440,8 @@ export function computeRouteMetricsAndFairFees(params: {
         extraStopCostBRL: roundCurrency(extraPerStop),
         rawSuggestedFeeBRL: rawFee,
         suggestedFeeBRL: suggested,
+        marginalDetourKm,
+        marginalDetourFuelBRL,
         etaHHMM: leg?.etaHHMM ?? null,
       };
     }
