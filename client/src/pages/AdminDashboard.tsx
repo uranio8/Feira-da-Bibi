@@ -425,26 +425,26 @@ export function AdminDashboard() {
 
       {/* Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2 sm:py-3 flex items-center justify-between gap-2">
           <div
             onClick={() => handleNavigate("overview")}
-            className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+            className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-hidden cursor-pointer"
           >
-            <BrandEmblem size="sm" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1
-                  onClick={() => handleNavigate("overview")}
-                  className="font-display text-base sm:text-xl font-extrabold text-slate-900 truncate cursor-pointer"
-                >
+            <div className="shrink-0">
+              <BrandEmblem size="sm" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="hidden sm:block font-display text-base sm:text-xl font-extrabold text-slate-900 truncate">
                   {state.settings.storeName}
                 </h1>
                 {state.fairs.length > 1 ? (
                   <select
                     value={activeFair.id}
+                    onClick={(e) => e.stopPropagation()}
                     onChange={(e) => handleSwitchFairInstant(e.target.value)}
                     title="Trocar feira instantaneamente"
-                    className="h-6 px-2 rounded-full bg-brand-redSoft text-brand-red text-[10px] font-extrabold uppercase tracking-wider border border-brand-red/20 max-w-[165px] sm:max-w-[210px] cursor-pointer focus:outline-none"
+                    className="hidden sm:inline-block h-6 px-2 rounded-full bg-brand-redSoft text-brand-red text-[10px] font-extrabold uppercase tracking-wider border border-brand-red/20 max-w-[175px] md:max-w-[220px] truncate cursor-pointer focus:outline-none"
                   >
                     {state.fairs.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -453,7 +453,7 @@ export function AdminDashboard() {
                     ))}
                   </select>
                 ) : (
-                  <span className="hidden xs:inline-block sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[140px]">
+                  <span className="hidden sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[140px]">
                     {activeFair.name}
                   </span>
                 )}
@@ -464,9 +464,9 @@ export function AdminDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <div
-              className={`px-2 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 ${
+              className={`px-1.5 sm:px-2 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 ${
                 online === false
                   ? "bg-red-50 text-red-700 border-red-200"
                   : "bg-emerald-50 text-emerald-800 border-emerald-200"
@@ -483,11 +483,11 @@ export function AdminDashboard() {
               href="/cardapio"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-brand-red/25 text-brand-red hover:bg-brand-redSoft text-xs font-bold transition"
+              className="hidden sm:inline-flex items-center gap-1 h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border border-brand-red/25 text-brand-red hover:bg-brand-redSoft text-xs font-bold transition"
               title="Abrir Cardápio Online"
             >
               <ExternalLink size={13} />
-              <span className="hidden sm:inline">Cardápio</span>
+              <span>Cardápio</span>
             </a>
 
             {/* Mobile Rotas & Frete button */}
@@ -535,7 +535,7 @@ export function AdminDashboard() {
             {/* Mobile Catálogo & Ajustes button */}
             <button
               onClick={() => handleNavigate("more")}
-              className={`md:hidden h-8 px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+              className={`md:hidden h-8 px-2 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
                 activeTab === "more"
                   ? "bg-brand-leaf text-white border-brand-leaf"
                   : "border-slate-200 text-slate-700 hover:bg-slate-100"
@@ -558,6 +558,39 @@ export function AdminDashboard() {
               <span className="hidden sm:inline">Sair</span>
             </button>
           </div>
+        </div>
+
+        {/* Mobile Sub-Row: Seletor de Feira (0ms) + Link do Cardápio */}
+        <div className="sm:hidden px-3 pb-2 flex items-center justify-between gap-2">
+          {state.fairs.length > 1 ? (
+            <select
+              value={activeFair.id}
+              onChange={(e) => handleSwitchFairInstant(e.target.value)}
+              title="Trocar feira instantaneamente"
+              className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-brand-redSoft text-brand-red text-[11px] font-extrabold uppercase tracking-wide border border-brand-red/20 truncate cursor-pointer focus:outline-none"
+            >
+              {state.fairs.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name} ({formatDateBR(f.date)})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="flex-1 min-w-0 h-7 px-2.5 rounded-full bg-brand-redSoft text-brand-red text-[11px] font-extrabold uppercase tracking-wide inline-flex items-center truncate">
+              {activeFair.name} ({formatDateBR(activeFair.date)})
+            </span>
+          )}
+
+          <a
+            href="/cardapio"
+            target="_blank"
+            rel="noreferrer"
+            className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full border border-brand-red/25 bg-white text-brand-red hover:bg-brand-redSoft text-[11px] font-bold transition"
+            title="Abrir Cardápio Online"
+          >
+            <ExternalLink size={12} />
+            <span>Cardápio</span>
+          </a>
         </div>
 
         {/* Desktop Navigation Tabs */}
