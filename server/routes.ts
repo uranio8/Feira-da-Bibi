@@ -378,12 +378,20 @@ export function registerRoutes(app: Express) {
   });
 
   // --- PROTECTED ADMIN API ---
-  app.get("/api/admin/state", requireAdmin, (_req, res) => {
+  app.get("/api/admin/state", requireAdmin, (req, res) => {
+    const stateVersion = storage.getVersionTag();
+    const clientSince = typeof req.query.since === "string" ? req.query.since : "";
+    if (clientSince && clientSince === stateVersion) {
+      res.json({ unchanged: true, stateVersion });
+      return;
+    }
+
     const state = storage.getState();
     const geminiInfo = getActiveGeminiKey(state);
     const { geocodeCache: _geo, ...clientState } = state;
     res.json({
       ...clientState,
+      stateVersion,
       settings: toPublicSettings(),
       usingDefaultPin: getActivePin() === "1234" && !process.env.ADMIN_PIN,
       ephemeralStorageWarning: storage.isEphemeralServerlessStorage(),

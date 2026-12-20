@@ -12,9 +12,22 @@ app.use((req, _res, next) => {
   next();
 });
 
-app.use(async (_req, _res, next) => {
+app.use(async (req, _res, next) => {
   try {
-    await storage.ensureFresh();
+    const needsPreRead =
+      req.method === "GET" ||
+      req.method === "HEAD" ||
+      req.url.includes("/api/public/orders") ||
+      req.url.includes("/api/admin/ai/") ||
+      req.url.includes("/api/admin/routes/optimize") ||
+      req.url.includes("/api/admin/routes/quote") ||
+      req.url.includes("/api/auth/login");
+
+    if (needsPreRead) {
+      await storage.ensureFresh();
+    } else {
+      await storage.init();
+    }
     next();
   } catch (err) {
     console.error("[api] Storage init/refresh error:", err);

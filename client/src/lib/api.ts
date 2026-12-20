@@ -27,6 +27,8 @@ export function setAuthToken(token: string | null) {
 
 export interface AdminStateResponse extends Omit<DatabaseState, "settings"> {
   settings: PublicSettings;
+  stateVersion?: string;
+  unchanged?: boolean;
   usingDefaultPin: boolean;
   ephemeralStorageWarning?: boolean;
   aiConfig?: {

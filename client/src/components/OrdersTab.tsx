@@ -38,6 +38,11 @@ interface OrdersTabProps {
   activeFair: FairCycle;
   fruitSummaries: FruitFairSummary[];
   onRefresh: () => Promise<void>;
+  onMutateState?: <T = any>(
+    optimisticUpdater: (prev: AdminStateResponse) => AdminStateResponse,
+    serverCall: () => Promise<T>,
+    reconcileUpdater?: (prev: AdminStateResponse, result: T) => AdminStateResponse
+  ) => Promise<T | undefined>;
   notify: (msg: string, type?: "success" | "error") => void;
 }
 
@@ -55,6 +60,7 @@ export function OrdersTab({
   activeFair,
   fruitSummaries,
   onRefresh,
+  onMutateState,
   notify,
 }: OrdersTabProps) {
   const [search, setSearch] = useState("");
@@ -296,20 +302,47 @@ export function OrdersTab({
       };
 
       if (editingOrder) {
-        await apiRequest(`/api/admin/orders/${editingOrder.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        });
+        const updated = await apiRequest<Order>(
+          `/api/admin/orders/${editingOrder.id}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          }
+        );
+        setModalOpen(false);
+        if (onMutateState && updated?.id) {
+          await onMutateState(
+            (prev) => ({
+              ...prev,
+              orders: prev.orders.map((o) =>
+                o.id === updated.id ? updated : o
+              ),
+            }),
+            async () => updated
+          );
+        } else {
+          await onRefresh();
+        }
         notify("Pedido atualizado com sucesso!");
       } else {
-        await apiRequest("/api/admin/orders", {
+        const created = await apiRequest<Order>("/api/admin/orders", {
           method: "POST",
           body: JSON.stringify({ ...payload, status: "confirmed" }),
         });
+        setModalOpen(false);
+        if (onMutateState && created?.id) {
+          await onMutateState(
+            (prev) => ({
+              ...prev,
+              orders: [created, ...prev.orders],
+            }),
+            async () => created
+          );
+        } else {
+          await onRefresh();
+        }
         notify("Pedido registrado!");
       }
-      setModalOpen(false);
-      await onRefresh();
     } catch (err: any) {
       notify(err.message, "error");
     } finally {
@@ -318,6 +351,23 @@ export function OrdersTab({
   };
 
   const handleConfirmOnlineOrder = async (orderId: string) => {
+    if (onMutateState) {
+      notify("Pedido online confirmado!");
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === orderId ? { ...o, status: "confirmed" } : o
+          ),
+        }),
+        () =>
+          apiRequest(`/api/admin/orders/${orderId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "confirmed" }),
+          })
+      );
+      return;
+    }
     try {
       await apiRequest(`/api/admin/orders/${orderId}`, {
         method: "PATCH",
@@ -332,6 +382,17 @@ export function OrdersTab({
 
   const handleDeleteOrder = async (order: Order) => {
     if (!window.confirm(`Excluir o pedido de ${order.customerName}?`)) return;
+    if (onMutateState) {
+      notify("Pedido removido.");
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          orders: prev.orders.filter((o) => o.id !== order.id),
+        }),
+        () => apiRequest(`/api/admin/orders/${order.id}`, { method: "DELETE" })
+      );
+      return;
+    }
     try {
       await apiRequest(`/api/admin/orders/${order.id}`, { method: "DELETE" });
       await onRefresh();

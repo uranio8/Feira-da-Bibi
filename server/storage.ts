@@ -115,6 +115,15 @@ class AppStorage {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private writeChain: Promise<void> = Promise.resolve();
+  private lastDbUpdatedAtMs = 0;
+  private lastFreshCheckAtMs = 0;
+  private localVersion = 1;
+
+  getVersionTag(): string {
+    return this.pool
+      ? `pg-${Math.round(this.lastDbUpdatedAtMs)}`
+      : `local-${this.localVersion}`;
+  }
 
   private getDbConnectionString(): string | undefined {
     return (
@@ -144,6 +153,8 @@ class AppStorage {
         this.pool = new pg.Pool({
           connectionString: connStr,
           max: 5,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 6000,
           ssl: connStr.includes("localhost")
             ? false
             : { rejectUnauthorized: false },
@@ -162,10 +173,13 @@ class AppStorage {
           );
         `);
         const res = await this.pool.query(
-          "SELECT payload FROM feira_da_bibi_state WHERE id = 'main'"
+          `SELECT payload, (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision AS ts
+           FROM feira_da_bibi_state WHERE id = 'main'`
         );
         if (res.rows.length > 0) {
           this.state = this.migrateState(res.rows[0].payload as DatabaseState);
+          this.lastDbUpdatedAtMs = Number(res.rows[0].ts) || Date.now();
+          this.lastFreshCheckAtMs = Date.now();
         } else {
           this.state = createInitialState();
           await this.persistFileOrDb(this.state);
@@ -197,14 +211,35 @@ class AppStorage {
     console.log(`[storage] Persistência local ativa em ${DATA_FILE}`);
   }
 
-  async ensureFresh(): Promise<void> {
+  async ensureFresh(force = false): Promise<void> {
     await this.init();
-    if (this.pool) {
-      const res = await this.pool.query(
-        "SELECT payload FROM feira_da_bibi_state WHERE id = 'main'"
-      );
-      if (res.rows.length > 0) {
-        this.state = this.migrateState(res.rows[0].payload as DatabaseState);
+    if (!this.pool) return;
+
+    const now = Date.now();
+    if (!force && this.state && now - this.lastFreshCheckAtMs < 600) {
+      return;
+    }
+
+    // Conditional fetch: transfers 0 bytes of JSONB when updated_at has not changed!
+    const res = await this.pool.query(
+      `SELECT
+         CASE WHEN (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision > $1
+              THEN payload
+              ELSE NULL
+         END AS payload,
+         (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision AS ts
+       FROM feira_da_bibi_state
+       WHERE id = 'main'`,
+      [this.lastDbUpdatedAtMs]
+    );
+    this.lastFreshCheckAtMs = Date.now();
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      if (row.payload !== null && row.payload !== undefined) {
+        this.state = this.migrateState(row.payload as DatabaseState);
+      }
+      if (row.ts) {
+        this.lastDbUpdatedAtMs = Number(row.ts);
       }
     }
   }
@@ -231,6 +266,14 @@ class AppStorage {
       batches: Array.isArray(raw.batches) ? raw.batches : [],
       prepConversions: Array.isArray(raw.prepConversions) ? raw.prepConversions : [],
       flyers: Array.isArray(raw.flyers) ? raw.flyers : [],
+      aiLearning: raw.aiLearning,
+      geocodeCache:
+        raw.geocodeCache && typeof raw.geocodeCache === "object"
+          ? raw.geocodeCache
+          : {},
+      neighborhoodFees: Array.isArray(raw.neighborhoodFees)
+        ? raw.neighborhoodFees
+        : [],
       orders: Array.isArray(raw.orders) ? raw.orders : [],
       wastes: Array.isArray(raw.wastes) ? raw.wastes : [],
       expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
@@ -239,12 +282,17 @@ class AppStorage {
 
   private async persistFileOrDb(snapshot: DatabaseState): Promise<void> {
     if (this.pool) {
-      await this.pool.query(
+      const res = await this.pool.query(
         `INSERT INTO feira_da_bibi_state (id, payload, updated_at)
          VALUES ('main', $1::jsonb, NOW())
-         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+         RETURNING (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision AS ts`,
         [JSON.stringify(snapshot)]
       );
+      if (res.rows[0]?.ts) {
+        this.lastDbUpdatedAtMs = Number(res.rows[0].ts);
+        this.lastFreshCheckAtMs = Date.now();
+      }
       return;
     }
 
@@ -252,8 +300,8 @@ class AppStorage {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     const tmpFile = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(snapshot, null, 2), "utf-8");
-    fs.renameSync(tmpFile, DATA_FILE);
+    await fs.promises.writeFile(tmpFile, JSON.stringify(snapshot), "utf-8");
+    await fs.promises.rename(tmpFile, DATA_FILE);
   }
 
   getState(): DatabaseState {
@@ -271,21 +319,39 @@ class AppStorage {
       try {
         await client.query("BEGIN");
         const res = await client.query(
-          "SELECT payload FROM feira_da_bibi_state WHERE id = 'main' FOR UPDATE"
+          `SELECT
+             CASE WHEN (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision > $1
+                  THEN payload
+                  ELSE NULL
+             END AS payload
+           FROM feira_da_bibi_state
+           WHERE id = 'main'
+           FOR UPDATE`,
+          [this.state ? this.lastDbUpdatedAtMs : 0]
         );
         const current =
-          res.rows.length > 0
+          res.rows.length === 0
+            ? createInitialState()
+            : res.rows[0].payload !== null && res.rows[0].payload !== undefined
             ? this.migrateState(res.rows[0].payload as DatabaseState)
+            : this.state
+            ? (structuredClone(this.state) as DatabaseState)
             : createInitialState();
+
         mutator(current);
-        await client.query(
+        const upRes = await client.query(
           `INSERT INTO feira_da_bibi_state (id, payload, updated_at)
            VALUES ('main', $1::jsonb, NOW())
-           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+           RETURNING (EXTRACT(EPOCH FROM updated_at) * 1000)::double precision AS ts`,
           [JSON.stringify(current)]
         );
         await client.query("COMMIT");
         this.state = current;
+        if (upRes.rows[0]?.ts) {
+          this.lastDbUpdatedAtMs = Number(upRes.rows[0].ts);
+        }
+        this.lastFreshCheckAtMs = Date.now();
         return current;
       } catch (err) {
         await client.query("ROLLBACK");
@@ -297,8 +363,11 @@ class AppStorage {
 
     const state = this.getState();
     mutator(state);
-    const snapshot: DatabaseState = JSON.parse(JSON.stringify(state));
-    this.writeChain = this.writeChain.then(() => this.persistFileOrDb(snapshot));
+    this.localVersion += 1;
+    const snapshot: DatabaseState = structuredClone(state);
+    this.writeChain = this.writeChain
+      .catch(() => {})
+      .then(() => this.persistFileOrDb(snapshot));
     await this.writeChain;
     return state;
   }
@@ -306,8 +375,11 @@ class AppStorage {
   async replaceState(newState: Partial<DatabaseState>): Promise<DatabaseState> {
     await this.init();
     this.state = this.migrateState(newState);
-    const snapshot: DatabaseState = JSON.parse(JSON.stringify(this.state));
-    this.writeChain = this.writeChain.then(() => this.persistFileOrDb(snapshot));
+    this.localVersion += 1;
+    const snapshot: DatabaseState = structuredClone(this.state);
+    this.writeChain = this.writeChain
+      .catch(() => {})
+      .then(() => this.persistFileOrDb(snapshot));
     await this.writeChain;
     return this.state;
   }

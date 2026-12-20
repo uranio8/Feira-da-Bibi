@@ -51,6 +51,12 @@ interface OverviewTabProps {
   fruitSummaries: FruitFairSummary[];
   avgCostByFruitId?: Record<string, number | null>;
   onRefresh: () => Promise<void>;
+  onSwitchFair?: (fairId: string) => void;
+  onMutateState?: <T = any>(
+    optimisticUpdater: (prev: AdminStateResponse) => AdminStateResponse,
+    serverCall: () => Promise<T>,
+    reconcileUpdater?: (prev: AdminStateResponse, result: T) => AdminStateResponse
+  ) => Promise<T | undefined>;
   onNavigateTab: (tab: string, subAction?: string) => void;
   notify: (msg: string, type?: "success" | "error") => void;
 }
@@ -62,6 +68,8 @@ export function OverviewTab({
   fruitSummaries,
   avgCostByFruitId,
   onRefresh,
+  onSwitchFair,
+  onMutateState,
   onNavigateTab,
   notify,
 }: OverviewTabProps) {
@@ -161,6 +169,21 @@ export function OverviewTab({
   const handleCatalogModeChange = async (
     catalogStatus: "open" | "ready_stock_only" | "closed"
   ) => {
+    if (onMutateState) {
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          settings: { ...prev.settings, catalogStatus },
+        }),
+        () =>
+          apiRequest("/api/admin/settings", {
+            method: "PATCH",
+            body: JSON.stringify({ catalogStatus }),
+          })
+      );
+      notify("Status do Cardápio Online atualizado!");
+      return;
+    }
     try {
       await apiRequest("/api/admin/settings", {
         method: "PATCH",
@@ -176,7 +199,7 @@ export function OverviewTab({
   const handleCreateFair = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiRequest("/api/admin/fairs", {
+      const created = await apiRequest<FairCycle>("/api/admin/fairs", {
         method: "POST",
         body: JSON.stringify({
           name: newFairName,
@@ -186,7 +209,18 @@ export function OverviewTab({
         }),
       });
       setShowNewFairModal(false);
-      await onRefresh();
+      if (onMutateState && created?.id) {
+        await onMutateState(
+          (prev) => ({
+            ...prev,
+            activeFairId: created.id,
+            fairs: [created, ...prev.fairs],
+          }),
+          async () => created
+        );
+      } else {
+        await onRefresh();
+      }
       notify("Nova feira criada e selecionada!");
     } catch (e: any) {
       notify(e.message, "error");
@@ -318,7 +352,12 @@ export function OverviewTab({
           <select
             value={activeFair.id}
             onChange={async (e) => {
-              await apiRequest(`/api/admin/fairs/${e.target.value}`, {
+              const nextId = e.target.value;
+              if (onSwitchFair) {
+                onSwitchFair(nextId);
+                return;
+              }
+              await apiRequest(`/api/admin/fairs/${nextId}`, {
                 method: "PATCH",
                 body: JSON.stringify({ activate: true }),
               });

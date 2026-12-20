@@ -54,6 +54,11 @@ interface PurchasesStockTabProps {
   activeFair: FairCycle;
   fruitSummaries: FruitFairSummary[];
   onRefresh: () => Promise<void>;
+  onMutateState?: <T = any>(
+    optimisticUpdater: (prev: AdminStateResponse) => AdminStateResponse,
+    serverCall: () => Promise<T>,
+    reconcileUpdater?: (prev: AdminStateResponse, result: T) => AdminStateResponse
+  ) => Promise<T | undefined>;
   notify: (msg: string, type?: "success" | "error") => void;
 }
 
@@ -62,6 +67,7 @@ export function PurchasesStockTab({
   activeFair,
   fruitSummaries,
   onRefresh,
+  onMutateState,
   notify,
 }: PurchasesStockTabProps) {
   const [subTab, setSubTab] = useState<
@@ -447,10 +453,76 @@ export function PurchasesStockTab({
 
   const handleSaveBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFruit || !liveCalc) return;
+    if (!selectedFruit || !liveCalc || batchMode === "cut") return;
     const price = parseDecimalInput(totalPriceStr)!;
     const weight = liveCalc.netWeight;
     const units = batchMode === "unit" ? parseDecimalInput(qtyUnitsStr) : null;
+    const nextSalePrice =
+      applySuggestedOnSave && liveCalc.suggestedPrice
+        ? liveCalc.suggestedPrice
+        : null;
+
+    if (onMutateState) {
+      const tempId = `temp_batch_${Date.now()}`;
+      const optimisticBatch: PurchaseBatch = {
+        id: tempId,
+        fairId: activeFair.id,
+        fruitId: selectedFruit.id,
+        fruitName: selectedFruit.name,
+        saleUnit: selectedFruit.saleUnit,
+        mode: batchMode,
+        quantityUnits: units,
+        weightKg: weight,
+        totalPrice: price,
+        costPerKg: liveCalc.costPerKg,
+        costPerUnit: liveCalc.costPerUnit,
+        supplier: supplier.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      setTotalPriceStr("");
+      setWeightKgStr("");
+      setTareKg(0);
+      setQtyUnitsStr("1");
+      notify(`${selectedFruit.name} salvo nas compras da feira!`);
+
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          batches: [optimisticBatch, ...prev.batches],
+          fruits: nextSalePrice
+            ? prev.fruits.map((f) =>
+                f.id === selectedFruit.id
+                  ? { ...f, salePrice: nextSalePrice }
+                  : f
+              )
+            : prev.fruits,
+        }),
+        () =>
+          apiRequest<PurchaseBatch>("/api/admin/batches", {
+            method: "POST",
+            body: JSON.stringify({
+              fairId: activeFair.id,
+              fruitId: selectedFruit.id,
+              mode: batchMode,
+              quantityUnits: units,
+              weightKg: weight,
+              totalPrice: price,
+              supplier,
+              applySuggestedPrice: nextSalePrice,
+            }),
+          }),
+        (prev, created) =>
+          created?.id
+            ? {
+                ...prev,
+                batches: prev.batches.map((b) =>
+                  b.id === tempId ? created : b
+                ),
+              }
+            : prev
+      );
+      return;
+    }
 
     setSavingBatch(true);
     try {
@@ -464,10 +536,7 @@ export function PurchasesStockTab({
           weightKg: weight,
           totalPrice: price,
           supplier,
-          applySuggestedPrice:
-            applySuggestedOnSave && liveCalc.suggestedPrice
-              ? liveCalc.suggestedPrice
-              : null,
+          applySuggestedPrice: nextSalePrice,
         }),
       });
       setTotalPriceStr("");
@@ -491,6 +560,83 @@ export function PurchasesStockTab({
       return;
     }
     const isKg = s.fruit.saleUnit === "kg";
+    const supTrim = inlineBuySupplier.trim();
+
+    if (onMutateState) {
+      const tempId = `temp_inb_${Date.now()}`;
+      const optimisticBatch: PurchaseBatch = {
+        id: tempId,
+        fairId: activeFair.id,
+        fruitId: s.fruit.id,
+        fruitName: s.fruit.name,
+        saleUnit: s.fruit.saleUnit,
+        mode: isKg ? "kg" : "unit",
+        quantityUnits: isKg ? null : qtyVal,
+        weightKg: isKg ? qtyVal : null,
+        totalPrice: priceVal,
+        costPerKg: isKg ? roundCurrency(priceVal / qtyVal) : null,
+        costPerUnit: !isKg ? roundCurrency(priceVal / qtyVal) : null,
+        supplier: supTrim,
+        createdAt: new Date().toISOString(),
+      };
+      setInlineBuyFruitId(null);
+      setInlineBuyPriceStr("");
+      notify(`✓ Compra de ${s.fruit.name} lançada direto na lista!`);
+
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          batches: [optimisticBatch, ...prev.batches],
+          fairs: prev.fairs.map((f) =>
+            f.id === activeFair.id
+              ? {
+                  ...f,
+                  shoppingChecked: {
+                    ...(f.shoppingChecked || {}),
+                    [s.fruit.id]: true,
+                  },
+                }
+              : f
+          ),
+        }),
+        async () => {
+          const created = await apiRequest<PurchaseBatch>(
+            "/api/admin/batches",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                fairId: activeFair.id,
+                fruitId: s.fruit.id,
+                mode: isKg ? "kg" : "unit",
+                quantityUnits: isKg ? null : qtyVal,
+                weightKg: isKg ? qtyVal : null,
+                totalPrice: priceVal,
+                supplier: supTrim,
+              }),
+            }
+          );
+          if (!s.shoppingCheckedOk) {
+            await apiRequest(`/api/admin/fairs/${activeFair.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                shoppingChecked: { [s.fruit.id]: true },
+              }),
+            });
+          }
+          return created;
+        },
+        (prev, created) =>
+          created?.id
+            ? {
+                ...prev,
+                batches: prev.batches.map((b) =>
+                  b.id === tempId ? created : b
+                ),
+              }
+            : prev
+      );
+      return;
+    }
     setSavingInlineBuy(true);
     try {
       await apiRequest("/api/admin/batches", {
@@ -673,6 +819,17 @@ export function PurchasesStockTab({
   };
 
   const handleDeleteBatch = async (id: string) => {
+    if (onMutateState) {
+      notify("Lote removido.");
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          batches: prev.batches.filter((b) => b.id !== id),
+        }),
+        () => apiRequest(`/api/admin/batches/${id}`, { method: "DELETE" })
+      );
+      return;
+    }
     try {
       await apiRequest(`/api/admin/batches/${id}`, { method: "DELETE" });
       await onRefresh();
@@ -704,6 +861,32 @@ export function PurchasesStockTab({
   };
 
   const handleToggleShoppingOk = async (fruitId: string, current: boolean) => {
+    if (onMutateState) {
+      await onMutateState(
+        (prev) => ({
+          ...prev,
+          fairs: prev.fairs.map((f) =>
+            f.id === activeFair.id
+              ? {
+                  ...f,
+                  shoppingChecked: {
+                    ...(f.shoppingChecked || {}),
+                    [fruitId]: !current,
+                  },
+                }
+              : f
+          ),
+        }),
+        () =>
+          apiRequest(`/api/admin/fairs/${activeFair.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              shoppingChecked: { [fruitId]: !current },
+            }),
+          })
+      );
+      return;
+    }
     try {
       await apiRequest(`/api/admin/fairs/${activeFair.id}`, {
         method: "PATCH",
@@ -803,6 +986,51 @@ export function PurchasesStockTab({
       notify("Informe uma quantidade válida para a quebra.", "error");
       return;
     }
+    if (onMutateState && selectedWasteSummary) {
+      const tempId = `temp_waste_${Date.now()}`;
+      const estCost = roundCurrency(
+        qty * (selectedWasteSummary.avgCostInSaleUnit || 0)
+      );
+      const optWaste: WasteRecord = {
+        id: tempId,
+        fairId: activeFair.id,
+        fruitId: wasteFruitId,
+        fruitName: selectedWasteSummary.fruit.name,
+        unit: selectedWasteSummary.fruit.saleUnit,
+        quantity: qty,
+        reason: wasteReason,
+        estimatedCostLost: estCost,
+        notes: wasteNotes.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      setWasteQtyStr("");
+      setWasteNotes("");
+      notify("Quebra/perda registrada.");
+      await onMutateState(
+        (prev) => ({ ...prev, wastes: [optWaste, ...prev.wastes] }),
+        () =>
+          apiRequest<WasteRecord>("/api/admin/wastes", {
+            method: "POST",
+            body: JSON.stringify({
+              fairId: activeFair.id,
+              fruitId: wasteFruitId,
+              quantity: qty,
+              reason: wasteReason,
+              notes: optWaste.notes,
+            }),
+          }),
+        (prev, created) =>
+          created?.id
+            ? {
+                ...prev,
+                wastes: prev.wastes.map((w) =>
+                  w.id === tempId ? created : w
+                ),
+              }
+            : prev
+      );
+      return;
+    }
     try {
       await apiRequest("/api/admin/wastes", {
         method: "POST",
@@ -828,6 +1056,43 @@ export function PurchasesStockTab({
     const amount = parseDecimalInput(expAmountStr);
     if (!expDesc.trim() || !amount || amount <= 0) {
       notify("Informe descrição e valor da despesa.", "error");
+      return;
+    }
+    if (onMutateState) {
+      const tempId = `temp_exp_${Date.now()}`;
+      const optExp: ExtraExpense = {
+        id: tempId,
+        fairId: activeFair.id,
+        description: expDesc.trim(),
+        category: expCat,
+        amount: roundCurrency(amount),
+        createdAt: new Date().toISOString(),
+      };
+      setExpDesc("");
+      setExpAmountStr("");
+      notify("Gasto extra registrado!");
+      await onMutateState(
+        (prev) => ({ ...prev, expenses: [optExp, ...prev.expenses] }),
+        () =>
+          apiRequest<ExtraExpense>("/api/admin/expenses", {
+            method: "POST",
+            body: JSON.stringify({
+              fairId: activeFair.id,
+              description: optExp.description,
+              category: expCat,
+              amount: optExp.amount,
+            }),
+          }),
+        (prev, created) =>
+          created?.id
+            ? {
+                ...prev,
+                expenses: prev.expenses.map((ex) =>
+                  ex.id === tempId ? created : ex
+                ),
+              }
+            : prev
+      );
       return;
     }
     try {

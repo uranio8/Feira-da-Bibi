@@ -19,6 +19,7 @@ import {
   AdminStateResponse,
   apiRequest,
   formatCurrency,
+  formatDateBR,
   getAuthToken,
   setAuthToken,
 } from "@/lib/api";
@@ -62,6 +63,7 @@ export function AdminDashboard() {
   const mutationEpochRef = useRef(0);
   const inFlightMutationsRef = useRef(0);
   const orderQueuesRef = useRef<Record<string, Promise<void>>>({});
+  const stateVersionRef = useRef<string>("");
 
   const fetchState = useCallback(async (isBackground = false) => {
     if (!getAuthToken()) {
@@ -73,7 +75,11 @@ export function AdminDashboard() {
     }
     const epochAtStart = mutationEpochRef.current;
     try {
-      const data = await apiRequest<AdminStateResponse>("/api/admin/state");
+      const url =
+        isBackground && stateVersionRef.current
+          ? `/api/admin/state?since=${encodeURIComponent(stateVersionRef.current)}`
+          : "/api/admin/state";
+      const data = await apiRequest<AdminStateResponse>(url);
       if (
         isBackground &&
         (mutationEpochRef.current !== epochAtStart ||
@@ -81,10 +87,17 @@ export function AdminDashboard() {
       ) {
         return;
       }
-      setState(data);
       setOnline(true);
       setLoadError("");
       setAuthenticated(true);
+      if (data.unchanged) {
+        // Zero changes on server -> skip setState to avoid unnecessary React re-renders!
+        return;
+      }
+      if (data.stateVersion) {
+        stateVersionRef.current = data.stateVersion;
+      }
+      setState(data);
     } catch (err: any) {
       if (!getAuthToken()) {
         setAuthenticated(false);
@@ -96,6 +109,59 @@ export function AdminDashboard() {
       }
     }
   }, []);
+
+  const applyOptimisticStateMutation = useCallback(
+    async <T = any>(
+      optimisticUpdater: (prev: AdminStateResponse) => AdminStateResponse,
+      serverCall: () => Promise<T>,
+      reconcileUpdater?: (prev: AdminStateResponse, result: T) => AdminStateResponse
+    ): Promise<T | undefined> => {
+      mutationEpochRef.current += 1;
+      const myEpoch = mutationEpochRef.current;
+      inFlightMutationsRef.current += 1;
+      stateVersionRef.current = "";
+
+      // 1. Instant 0ms UI update
+      setState((prev) => (prev ? optimisticUpdater(prev) : prev));
+
+      try {
+        const res = await serverCall();
+        setOnline(true);
+        if (reconcileUpdater && mutationEpochRef.current === myEpoch) {
+          setState((prev) => (prev ? reconcileUpdater(prev, res) : prev));
+        }
+        return res;
+      } catch (err: any) {
+        notify(
+          err?.message || "Erro ao salvar alteração. Recarregando...",
+          "error"
+        );
+        await fetchState(false);
+        return undefined;
+      } finally {
+        inFlightMutationsRef.current = Math.max(
+          0,
+          inFlightMutationsRef.current - 1
+        );
+      }
+    },
+    [fetchState, notify]
+  );
+
+  const handleSwitchFairInstant = useCallback(
+    (nextFairId: string) => {
+      if (!nextFairId || state?.activeFairId === nextFairId) return;
+      applyOptimisticStateMutation(
+        (prev) => ({ ...prev, activeFairId: nextFairId }),
+        () =>
+          apiRequest(`/api/admin/fairs/${nextFairId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ activate: true }),
+          })
+      );
+    },
+    [state?.activeFairId, applyOptimisticStateMutation]
+  );
 
   const applyOptimisticOrderMutation = useCallback(
     (
@@ -367,12 +433,30 @@ export function AdminDashboard() {
             <BrandEmblem size="sm" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="font-display text-base sm:text-xl font-extrabold text-slate-900 truncate">
+                <h1
+                  onClick={() => handleNavigate("overview")}
+                  className="font-display text-base sm:text-xl font-extrabold text-slate-900 truncate cursor-pointer"
+                >
                   {state.settings.storeName}
                 </h1>
-                <span className="hidden xs:inline-block sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[130px]">
-                  {activeFair.name}
-                </span>
+                {state.fairs.length > 1 ? (
+                  <select
+                    value={activeFair.id}
+                    onChange={(e) => handleSwitchFairInstant(e.target.value)}
+                    title="Trocar feira instantaneamente"
+                    className="h-6 px-2 rounded-full bg-brand-redSoft text-brand-red text-[10px] font-extrabold uppercase tracking-wider border border-brand-red/20 max-w-[165px] sm:max-w-[210px] cursor-pointer focus:outline-none"
+                  >
+                    {state.fairs.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} ({formatDateBR(f.date)})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="hidden xs:inline-block sm:inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-redSoft text-brand-red truncate max-w-[140px]">
+                    {activeFair.name}
+                  </span>
+                )}
               </div>
               <p className="hidden sm:block text-xs text-slate-500 truncate">
                 {state.settings.tagline}
@@ -578,7 +662,9 @@ export function AdminDashboard() {
             financial={financial}
             fruitSummaries={fruitSummaries}
             avgCostByFruitId={avgCostByFruitId}
-            onRefresh={fetchState}
+            onRefresh={() => fetchState(false)}
+            onSwitchFair={handleSwitchFairInstant}
+            onMutateState={applyOptimisticStateMutation}
             onNavigateTab={handleNavigate}
             notify={notify}
           />
@@ -589,7 +675,8 @@ export function AdminDashboard() {
             state={state}
             activeFair={activeFair}
             fruitSummaries={fruitSummaries}
-            onRefresh={fetchState}
+            onRefresh={() => fetchState(false)}
+            onMutateState={applyOptimisticStateMutation}
             notify={notify}
           />
         )}
@@ -599,7 +686,8 @@ export function AdminDashboard() {
             state={state}
             activeFair={activeFair}
             fruitSummaries={fruitSummaries}
-            onRefresh={fetchState}
+            onRefresh={() => fetchState(false)}
+            onMutateState={applyOptimisticStateMutation}
             notify={notify}
           />
         )}
