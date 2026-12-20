@@ -10,6 +10,7 @@ import {
   FairCycle,
   FlyerMeta,
   fruitInputSchema,
+  GEMINI_MODEL_TIERS,
   loginSchema,
   normalizeText,
   Order,
@@ -436,6 +437,9 @@ export function registerRoutes(app: Express) {
       }
       if (typeof body.geminiApiKey === "string") {
         draft.settings.geminiApiKey = body.geminiApiKey.trim();
+      }
+      if (GEMINI_MODEL_TIERS.includes(body.geminiModelPreference)) {
+        draft.settings.geminiModelPreference = body.geminiModelPreference;
       }
       if (typeof body.deliveryOriginAddress === "string") {
         draft.settings.deliveryOriginAddress = body.deliveryOriginAddress.trim();
@@ -1651,6 +1655,17 @@ export function registerRoutes(app: Express) {
     await storage.update((draft) => {
       const learning = ensureAiLearning(draft);
       learning.customNotes = learning.customNotes.filter((n) => n !== note);
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/ai/learning/box/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    await storage.update((draft) => {
+      const learning = ensureAiLearning(draft);
+      learning.boxConversions = (learning.boxConversions || []).filter(
+        (b) => b.id !== id
+      );
     });
     res.json({ ok: true });
   });

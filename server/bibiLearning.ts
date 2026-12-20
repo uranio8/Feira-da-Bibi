@@ -4,6 +4,7 @@ import {
   DatabaseState,
   ExtraExpense,
   FruitItem,
+  LearnedBoxConversion,
   LearnedFruitAlias,
   LearnedIntent,
   normalizeText,
@@ -15,6 +16,7 @@ import { AiTeachRequest } from "../shared/aiTypes.js";
 export function createDefaultAiLearning(): AiLearningState {
   return {
     fruitAliases: [],
+    boxConversions: [],
     trainingExamples: [],
     customNotes: [],
     stats: {
@@ -33,6 +35,9 @@ export function ensureAiLearning(draft: DatabaseState): AiLearningState {
   }
   if (!Array.isArray(draft.aiLearning.fruitAliases)) {
     draft.aiLearning.fruitAliases = [];
+  }
+  if (!Array.isArray(draft.aiLearning.boxConversions)) {
+    draft.aiLearning.boxConversions = [];
   }
   if (!Array.isArray(draft.aiLearning.trainingExamples)) {
     draft.aiLearning.trainingExamples = [];
@@ -102,7 +107,159 @@ const SEED_CORPUS: Array<{ text: string; intent: LearnedIntent }> = [
   // undo
   { text: "desfaz esse ultimo lancamento errei", intent: "undo" },
   { text: "apaga o ultimo registro cancela", intent: "undo" },
+  // weigh_order
+  { text: "a manga do vitor davi deu 1,840 kg na balanca", intent: "weigh_order" },
+  { text: "pesagem da maria laranja pesou 2,100 kg", intent: "weigh_order" },
+  { text: "o abacate do marcelo deu 1,350 quilos", intent: "weigh_order" },
+  // payment_status
+  { text: "o marcelo ja pagou no pix", intent: "payment_status" },
+  { text: "marca o pedido da cristiane como pago e entregue", intent: "payment_status" },
+  { text: "pedido do vitor davi entregue", intent: "payment_status" },
 ];
+
+// ============================================================================
+// BRAZILIAN PORTUGUESE PHONETIC + FUZZY MATCHING (VOICE NOISE & TYPO TOLERANT)
+// ============================================================================
+
+export function phoneticKeyPT(rawToken: string): string {
+  let s = normalizeText(rawToken).replace(/[^a-z0-9]/g, "");
+  if (!s) return "";
+  // Common fruit variety speech-to-text homophones in PT-BR
+  s = s
+    .replace(/\b(?:tommy|tomy|tome|tomi)\b/g, "tomi")
+    .replace(/\b(?:keitt|kate|keit|katy|keyt)\b/g, "keit")
+    .replace(/\b(?:paloma|paluma)\b/g, "paluma")
+    .replace(/\b(?:imbu|umbu)\b/g, "umbu")
+    .replace(/\b(?:pitaya|pitaia)\b/g, "pitaia")
+    .replace(/\b(?:havai|avai)\b/g, "avai")
+    .replace(/\b(?:papaia|papaya)\b/g, "papaia");
+
+  // General PT-BR phonetic collapses
+  s = s
+    .replace(/^h/, "")
+    .replace(/ph/g, "f")
+    .replace(/y/g, "i")
+    .replace(/w/g, "v")
+    .replace(/ss/g, "s")
+    .replace(/sc(?=[ei])/g, "s")
+    .replace(/c(?=[ei])/g, "s")
+    .replace(/ch/g, "x")
+    .replace(/qu(?=[ei])/g, "k")
+    .replace(/c(?=[aou])/g, "k")
+    .replace(/z$/g, "s")
+    .replace(/([a-z])\1+/g, "$1");
+  return s;
+}
+
+export function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  const curr = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+export function tokenSimilarityPT(qt: string, ft: string): number {
+  if (qt === ft) return 1.0;
+  const pq = phoneticKeyPT(qt);
+  const pf = phoneticKeyPT(ft);
+  if (pq && pq === pf) return 0.96; // Exact phonetic match ("tome" === "tommy", "murissi" === "murici")
+  if (qt.length >= 4 && (ft.startsWith(qt) || qt.startsWith(ft))) return 0.85;
+  if (qt.length >= 4 && ft.length >= 4) {
+    const dist = levenshteinDistance(qt, ft);
+    const pDist = levenshteinDistance(pq, pf);
+    const minDist = Math.min(dist, pDist);
+    const maxLen = Math.max(qt.length, ft.length);
+    if (minDist === 1 && maxLen >= 4) return 0.86; // "morago" -> "morango", "abacxi" -> "abacaxi"
+    if (minDist === 2 && maxLen >= 7) return 0.76; // "melansia" -> "melancia"
+  }
+  return 0;
+}
+
+export function normalizeContainerName(raw: string): string {
+  const n = normalizeText(raw);
+  if (/^(cx|caixas?|caixote|engradado)$/.test(n)) return "caixa";
+  if (/^(sc|sacos?|sacas?)$/.test(n)) return "saco";
+  if (/^(cachos?)$/.test(n)) return "cacho";
+  if (/^(fardos?)$/.test(n)) return "fardo";
+  if (/^(palmas?|pencas?)$/.test(n)) return "penca";
+  return n;
+}
+
+export function upsertLearnedBoxConversion(
+  draft: DatabaseState,
+  params: {
+    fruitId: string;
+    container: string;
+    qtyPerContainer: number;
+    targetUnit: "kg" | "unit";
+    source: "explicit" | "auto";
+  }
+): LearnedBoxConversion | null {
+  const fruit = draft.fruits.find((f) => f.id === params.fruitId);
+  if (!fruit || params.qtyPerContainer <= 0) return null;
+  const learning = ensureAiLearning(draft);
+  const container = normalizeContainerName(params.container);
+  if (!container) return null;
+
+  const existing = learning.boxConversions!.find(
+    (b) => b.fruitId === fruit.id && b.container === container
+  );
+  if (existing) {
+    // Don't overwrite explicit human rule with auto inference
+    if (existing.source === "explicit" && params.source === "auto") {
+      return existing;
+    }
+    existing.qtyPerContainer =
+      params.source === "explicit"
+        ? Number(params.qtyPerContainer.toFixed(2))
+        : Number(((existing.qtyPerContainer + params.qtyPerContainer) / 2).toFixed(2));
+    existing.targetUnit = params.targetUnit;
+    existing.source = params.source;
+    existing.updatedAt = new Date().toISOString();
+    return existing;
+  }
+
+  const created: LearnedBoxConversion = {
+    id: crypto.randomUUID(),
+    fruitId: fruit.id,
+    fruitName: fruit.name,
+    container,
+    qtyPerContainer: Number(params.qtyPerContainer.toFixed(2)),
+    targetUnit: params.targetUnit,
+    source: params.source,
+    updatedAt: new Date().toISOString(),
+  };
+  learning.boxConversions!.unshift(created);
+  return created;
+}
+
+export function resolveLearnedBoxConversion(
+  fruitId: string,
+  containerRaw: string,
+  learning: AiLearningState | undefined
+): LearnedBoxConversion | null {
+  if (!learning?.boxConversions?.length) return null;
+  const container = normalizeContainerName(containerRaw);
+  return (
+    learning.boxConversions.find(
+      (b) => b.fruitId === fruitId && b.container === container
+    ) || null
+  );
+}
 
 export function extractMLFeatures(rawText: string): string[] {
   let norm = normalizeText(rawText);
@@ -463,6 +620,22 @@ export function applyExplicitTeaching(
     parts.push(`padrão de frase **"${req.phrase.trim()}"** (${req.intent})`);
   }
 
+  if (req.boxConversion && req.boxConversion.qtyPerContainer > 0) {
+    const conv = upsertLearnedBoxConversion(draft, {
+      fruitId: req.boxConversion.fruitId,
+      container: req.boxConversion.container,
+      qtyPerContainer: req.boxConversion.qtyPerContainer,
+      targetUnit: req.boxConversion.targetUnit,
+      source: "explicit",
+    });
+    if (conv) {
+      const unitLbl = conv.targetUnit === "kg" ? "kg" : "unidades/bandejas";
+      parts.push(
+        `conversão **1 ${conv.container} de ${conv.fruitName} = ${conv.qtyPerContainer} ${unitLbl}**`
+      );
+    }
+  }
+
   if (req.customNote && req.customNote.trim()) {
     const note = req.customNote.trim().slice(0, 240);
     if (!learning.customNotes.includes(note)) {
@@ -495,6 +668,21 @@ export function buildGeminiLearningContext(
       .map((a) => `"${a.displayAlias}" = ${a.fruitName}`)
       .join("; ");
     lines.push(`Gírias/apelidos de frutas aprendidos com o casal: ${aliasText}.`);
+  }
+
+  if (learning.boxConversions && learning.boxConversions.length > 0) {
+    const boxText = learning.boxConversions
+      .slice(0, 25)
+      .map(
+        (b) =>
+          `1 ${b.container} de ${b.fruitName} = ${b.qtyPerContainer} ${
+            b.targetUnit === "kg" ? "kg" : "un/bandejas"
+          }`
+      )
+      .join("; ");
+    lines.push(
+      `Conversões de caixas/embalagens da Ceasa memorizadas (aplique quando falarem só a quantidade de caixas/sacos): ${boxText}.`
+    );
   }
 
   if (learning.customNotes.length > 0) {

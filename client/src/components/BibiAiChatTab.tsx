@@ -4,13 +4,16 @@ import {
   Brain,
   Camera,
   Check,
+  ClipboardCheck,
   ExternalLink,
   GraduationCap,
   KeyRound,
   Loader2,
   Mic,
   MicOff,
+  Package,
   RotateCcw,
+  Scale,
   Send,
   ShoppingCart,
   Sparkles,
@@ -18,12 +21,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { FairCycle, LearnedIntent, SALE_UNIT_SHORT } from "@shared/schema";
+import {
+  FairCycle,
+  GeminiModelTier,
+  isPendingScaleWeight,
+  LearnedIntent,
+  roundCurrency,
+  SALE_UNIT_SHORT,
+} from "@shared/schema";
 import { FruitFairSummary } from "@shared/analytics";
 import {
+  AiBatchPreviewItem,
   AiChatHistoryTurn,
   AiChatResponse,
   AiConversationContext,
+  AiDisambiguationOption,
   AiExecutedAction,
 } from "@shared/aiTypes";
 import {
@@ -49,10 +61,17 @@ interface ChatUiMessage {
   text: string;
   imagePreview?: string | null;
   engine?: "gemini" | "native" | "ml_hybrid";
+  activeModel?: string | null;
   mlPredictedIntent?: LearnedIntent | null;
   userPromptForFeedback?: string;
   feedbackGiven?: "up" | "taught";
   actions?: AiExecutedAction[];
+  disambiguationOptions?: AiDisambiguationOption[];
+  batchPreview?: {
+    items: AiBatchPreviewItem[];
+    totalSpend: number;
+    confirmed?: boolean;
+  } | null;
   createdAt: string;
 }
 
@@ -62,23 +81,43 @@ const INTENT_LABELS: Record<LearnedIntent, string> = {
   waste: "Quebra / Perda de Estoque",
   prep: "Corte / Potes Cortados",
   out_of_stock: "Faltou na Ceasa (Em falta)",
+  weigh_order: "Pesagem na Balança (Separar Pedido)",
+  payment_status: "Baixa de Pagamento Pix / Entrega",
   query_shopping: "Consultar O Que Falta Comprar",
   query_financial: "Consultar Caixa e Lucro",
   price_update: "Atualizar Preço de Venda",
   undo: "Desfazer Último Lançamento",
 };
 
+const GEMINI_TIER_LABELS: Record<
+  GeminiModelTier,
+  { title: string; desc: string }
+> = {
+  auto_best: {
+    title: "🚀 Automático Inteligente (Recomendado)",
+    desc: "Usa Gemini 3.1 Pro / Gemini 3 Flash automaticamente com cache de 0ms e fallback imediato.",
+  },
+  pro_reasoning: {
+    title: "🧠 Máximo Raciocínio (Gemini 3.1 Pro / 2.5 Pro)",
+    desc: "Prioriza modelos Pro para textos complexos do WhatsApp, listas longas e fotos manuscritas.",
+  },
+  flash_fast: {
+    title: "⚡ Ultra-Rápido na Ceasa (Gemini 3 Flash)",
+    desc: "Menor tempo de resposta possível ao caminhar entre os boxes da Ceasa.",
+  },
+};
+
 const WELCOME_MESSAGE = (fairName: string): ChatUiMessage => ({
   id: "welcome",
   role: "assistant",
   text: [
-    `Olá! Sou a **Bibi IA**, sua assistente da **${fairName}** com **Aprendizado Contínuo 🧠**. Quanto mais conversamos, mais aprendo o jeito de vocês falarem:`,
-    `• *"Comprei 4 bandejas de morango por 30 reais"*`,
-    `• *"Paguei 52,50 e deu 15 kg de banana prata"*`,
-    `• *"Não tinha murici na ceasa"* (marca Em falta + gera aviso pro WhatsApp)`,
-    `• *"Aprende que quando eu falar pratinha é banana prata"* (ensina gírias e apelidos!)`,
-    `• *"Gastei 35 de gasolina"* ou *"Cortei 2kg de manga tommy e rendeu 3 potes"*`,
-    `• *"O que falta comprar hoje?"*`,
+    `Olá! Sou a **Bibi IA**, sua copiloto inteligente da **${fairName}** (**Compras + Balança + Pedidos WhatsApp + Aprendizado Fonético 🧠**):`,
+    `• **Compras & Caixas:** *"Comprei 4 bandejas de morango por 30"* ou *"Aprende que 1 caixa de morango vem 4 bandejas"*`,
+    `• **Correção Natural:** *"Errei, foram 5 bandejas e não 4"* ou *"Não foi 30, foi 28"*`,
+    `• **Mãos na Balança:** *"A manga tommy do Vitor Davi deu 1,840 kg"* (pesa, separa e gera botão da conta + Pix!)`,
+    `• **Baixa Rápida:** *"O Marcelo já pagou no Pix"* ou *"Pedido da Maria entregue"*`,
+    `• **Importar do WhatsApp:** *"Pedido da Maria: 2kg laranja, 10 bananas prata não muito maduras, meio quilo de limão"*`,
+    `• **Consultora Ceasa:** *"O que falta comprar hoje?"* (já mostra o **preço-teto** p/ manter sua margem e observações dos clientes!)`,
   ].join("\n"),
   createdAt: new Date().toISOString(),
 });
@@ -86,7 +125,6 @@ const WELCOME_MESSAGE = (fairName: string): ChatUiMessage => ({
 function renderFormattedText(text: string) {
   const lines = text.split("\n");
   return lines.map((line, idx) => {
-    // Parse **bold** and *italic* safely without dangerouslySetInnerHTML
     const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
     return (
       <p key={idx} className={idx > 0 ? "mt-1.5" : ""}>
@@ -119,7 +157,7 @@ export function BibiAiChatTab({
   onRefresh,
   notify,
 }: BibiAiChatTabProps) {
-  const storageKey = `bibi_ai_chat_v1_${activeFair.id}`;
+  const storageKey = `bibi_ai_chat_v2_${activeFair.id}`;
 
   const [messages, setMessages] = useState<ChatUiMessage[]>(() => {
     try {
@@ -156,14 +194,25 @@ export function BibiAiChatTab({
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
   const [autoSendVoice, setAutoSendVoice] = useState(true);
+  const [previewBatchOnly, setPreviewBatchOnly] = useState(false);
   const [showKeyConfig, setShowKeyConfig] = useState(false);
   const [showBrainPanel, setShowBrainPanel] = useState(false);
+
+  // Explicit teaching form states
   const [teachAlias, setTeachAlias] = useState("");
   const [teachFruitId, setTeachFruitId] = useState("");
   const [teachPhrase, setTeachPhrase] = useState("");
   const [teachIntent, setTeachIntent] = useState<LearnedIntent>("purchase");
+  const [boxContainer, setBoxContainer] = useState("caixa");
+  const [boxFruitId, setBoxFruitId] = useState("");
+  const [boxQtyStr, setBoxQtyStr] = useState("");
+  const [boxTargetUnit, setBoxTargetUnit] = useState<"kg" | "unit">("unit");
   const [savingTeach, setSavingTeach] = useState(false);
+
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [modelTier, setModelTier] = useState<GeminiModelTier>(
+    state.settings.geminiModelPreference || "auto_best"
+  );
   const [savingKey, setSavingKey] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
@@ -171,7 +220,10 @@ export function BibiAiChatTab({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
 
-  // Reload chat when switching active fair
+  useEffect(() => {
+    setModelTier(state.settings.geminiModelPreference || "auto_best");
+  }, [state.settings.geminiModelPreference]);
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem(storageKey);
@@ -188,7 +240,6 @@ export function BibiAiChatTab({
     setAiContext({});
   }, [storageKey, activeFair.name]);
 
-  // Persist chat in localStorage (without heavy base64 images)
   useEffect(() => {
     try {
       const lightMessages = messages.slice(-40).map((m) => ({
@@ -206,10 +257,60 @@ export function BibiAiChatTab({
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
+  const defaultMargin = state.settings.defaultMarginPercent ?? 45;
+
   const missingToBuy = useMemo(
     () => fruitSummaries.filter((s) => s.missingToBuyQty > 0),
     [fruitSummaries]
   );
+
+  // Customer notes per fruit for active fair
+  const customerNotesByFruitId = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const o of state.orders) {
+      if (o.fairId !== activeFair.id || o.status === "cancelled") continue;
+      const firstName = o.customerName.trim().split(/\s+/)[0] || o.customerName;
+      for (const it of o.items) {
+        if (!it.outOfStock && it.itemNotes?.trim()) {
+          if (!map[it.fruitId]) map[it.fruitId] = [];
+          map[it.fruitId].push(`"${it.itemNotes.trim()}" (${firstName})`);
+        }
+      }
+    }
+    return map;
+  }, [state.orders, activeFair.id]);
+
+  // Pending scale weighing items across active orders ("Mãos na Balança" radar)
+  const pendingScaleItems = useMemo(() => {
+    const list: Array<{
+      orderId: string;
+      customerName: string;
+      fruitName: string;
+      emoji: string;
+      orderedDesc: string;
+    }> = [];
+    for (const o of state.orders) {
+      if (o.fairId !== activeFair.id || o.status === "cancelled") continue;
+      for (const it of o.items) {
+        if (it.outOfStock) continue;
+        if (
+          isPendingScaleWeight(it) ||
+          (it.unit === "kg" && it.actualQty === null && !it.separated)
+        ) {
+          list.push({
+            orderId: o.id,
+            customerName: o.customerName,
+            fruitName: it.fruitName,
+            emoji: it.emoji,
+            orderedDesc: `${it.orderedQty} ${
+              SALE_UNIT_SHORT[it.orderUnit || it.unit]
+            }`,
+          });
+        }
+      }
+    }
+    return list.slice(0, 8);
+  }, [state.orders, activeFair.id]);
 
   const recentBatches = useMemo(
     () =>
@@ -221,9 +322,15 @@ export function BibiAiChatTab({
 
   const hasGemini = Boolean(state.aiConfig?.hasGeminiKey);
 
-  async function sendChatMessage(overrideText?: string) {
-    const textToSend = (overrideText !== undefined ? overrideText : input).trim();
-    const imgToSend = overrideText !== undefined ? null : imagePreview;
+  async function sendChatMessage(
+    overrideText?: string,
+    confirmBatch?: { msgId: string; items: AiBatchPreviewItem[] }
+  ) {
+    const textToSend = confirmBatch
+      ? `✅ Confirmar lançamento de ${confirmBatch.items.length} itens`
+      : (overrideText !== undefined ? overrideText : input).trim();
+    const imgToSend =
+      overrideText !== undefined || confirmBatch ? null : imagePreview;
 
     if ((!textToSend && !imgToSend) || sending) return;
 
@@ -237,11 +344,25 @@ export function BibiAiChatTab({
 
     const historyForApi: AiChatHistoryTurn[] = messages
       .filter((m) => m.id !== "welcome")
-      .slice(-6)
+      .slice(-12)
       .map((m) => ({ role: m.role, text: m.text }));
 
-    setMessages((prev) => [...prev, userMsg]);
-    if (overrideText === undefined) {
+    setMessages((prev) =>
+      confirmBatch
+        ? [
+            ...prev.map((m) =>
+              m.id === confirmBatch.msgId && m.batchPreview
+                ? {
+                    ...m,
+                    batchPreview: { ...m.batchPreview, confirmed: true },
+                  }
+                : m
+            ),
+            userMsg,
+          ]
+        : [...prev, userMsg]
+    );
+    if (overrideText === undefined && !confirmBatch) {
       setInput("");
       setImagePreview(null);
     }
@@ -251,11 +372,14 @@ export function BibiAiChatTab({
       const res = await apiRequest<AiChatResponse>("/api/admin/ai/chat", {
         method: "POST",
         body: JSON.stringify({
-          message: textToSend,
+          message: confirmBatch ? "" : textToSend,
           fairId: activeFair.id,
           imageDataUrl: imgToSend,
           context: aiContext,
           history: historyForApi,
+          previewBatchOnly:
+            !confirmBatch && overrideText === undefined && previewBatchOnly,
+          confirmBatchItems: confirmBatch?.items,
         }),
       });
 
@@ -264,9 +388,12 @@ export function BibiAiChatTab({
         role: "assistant",
         text: res.reply,
         engine: res.engine,
+        activeModel: res.activeModel || null,
         mlPredictedIntent: res.mlPredictedIntent || null,
-        userPromptForFeedback: textToSend || undefined,
+        userPromptForFeedback: confirmBatch ? undefined : textToSend || undefined,
         actions: res.actions,
+        disambiguationOptions: res.disambiguationOptions,
+        batchPreview: res.batchPreview || null,
         createdAt: new Date().toISOString(),
       };
 
@@ -274,6 +401,9 @@ export function BibiAiChatTab({
       setAiContext(res.context || {});
       if (res.suggestions && res.suggestions.length > 0) {
         setSuggestions(res.suggestions);
+      }
+      if (previewBatchOnly && !confirmBatch) {
+        setPreviewBatchOnly(false);
       }
 
       if (res.actions && res.actions.length > 0) {
@@ -432,25 +562,31 @@ export function BibiAiChatTab({
     }
   }
 
-  async function handleSaveGeminiKey(clear = false) {
+  async function handleSaveGeminiConfig(clearKey = false) {
     setSavingKey(true);
     try {
+      const payload: Record<string, any> = {
+        geminiModelPreference: modelTier,
+      };
+      if (clearKey) {
+        payload.geminiApiKey = "";
+      } else if (apiKeyInput.trim()) {
+        payload.geminiApiKey = apiKeyInput.trim();
+      }
       await apiRequest("/api/admin/settings", {
         method: "PATCH",
-        body: JSON.stringify({
-          geminiApiKey: clear ? "" : apiKeyInput.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       await onRefresh();
       setApiKeyInput("");
       setShowKeyConfig(false);
       notify(
-        clear
-          ? "Chave Gemini removida. Usando motor inteligente nativo."
-          : "Chave Google Gemini ativada! Visão para fotos + IA Generativa liberadas."
+        clearKey
+          ? "Chave Gemini removida. Usando motor inteligente nativo + ML."
+          : "Configuração do Motor Gemini (3.1 Pro / 3 Flash) salva com sucesso!"
       );
     } catch (err: any) {
-      notify(err?.message || "Erro ao salvar chave.", "error");
+      notify(err?.message || "Erro ao salvar configuração Gemini.", "error");
     } finally {
       setSavingKey(false);
     }
@@ -461,12 +597,15 @@ export function BibiAiChatTab({
     setMessages(reset);
     setAiContext({});
     localStorage.removeItem(storageKey);
-    notify("Histórico da conversa limpo (os lançamentos e o aprendizado continuam salvos).");
+    notify(
+      "Histórico da conversa limpo (os lançamentos e o aprendizado continuam salvos)."
+    );
   }
 
   const aiLearning = state.aiLearning;
   const totalMemories =
     (aiLearning?.fruitAliases?.length || 0) +
+    (aiLearning?.boxConversions?.length || 0) +
     (aiLearning?.trainingExamples?.length || 0) +
     (aiLearning?.customNotes?.length || 0);
   const confirmedCount = aiLearning?.stats?.confirmedActions || 0;
@@ -497,8 +636,13 @@ export function BibiAiChatTab({
   }
 
   async function handleSaveExplicitTeach() {
-    if (!teachAlias.trim() && !teachPhrase.trim()) {
-      notify("Preencha um apelido de fruta ou uma frase de exemplo.", "error");
+    const parsedBoxQty = Number(boxQtyStr.replace(",", "."));
+    const hasBox = Boolean(boxFruitId && parsedBoxQty > 0);
+    if (!teachAlias.trim() && !teachPhrase.trim() && !hasBox) {
+      notify(
+        "Preencha um apelido, uma conversão de caixa ou uma frase de exemplo.",
+        "error"
+      );
       return;
     }
     if (teachAlias.trim() && !teachFruitId) {
@@ -514,10 +658,19 @@ export function BibiAiChatTab({
           fruitId: teachFruitId || null,
           phrase: teachPhrase.trim() || "",
           intent: teachPhrase.trim() ? teachIntent : undefined,
+          boxConversion: hasBox
+            ? {
+                fruitId: boxFruitId,
+                container: boxContainer,
+                qtyPerContainer: parsedBoxQty,
+                targetUnit: boxTargetUnit,
+              }
+            : undefined,
         }),
       });
       setTeachAlias("");
       setTeachPhrase("");
+      setBoxQtyStr("");
       await onRefresh();
       notify(res.summary.replace(/\*\*/g, ""));
     } catch (err: any) {
@@ -540,6 +693,28 @@ export function BibiAiChatTab({
     }
   }
 
+  async function handleDeleteBoxConversion(id: string) {
+    try {
+      await apiRequest(`/api/admin/ai/learning/box/${id}`, {
+        method: "DELETE",
+      });
+      await onRefresh();
+      notify("Conversão de embalagem removida.");
+    } catch (err: any) {
+      notify(err?.message || "Erro ao remover conversão.", "error");
+    }
+  }
+
+  const sortedActiveFruits = useMemo(
+    () =>
+      [...state.fruits]
+        .filter((f) => f.active !== false)
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" })
+        ),
+    [state.fruits]
+  );
+
   return (
     <div className="space-y-4">
       {/* Header Banner */}
@@ -551,7 +726,7 @@ export function BibiAiChatTab({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-900">
-                Bibi IA — Copiloto de Compras & Caixa
+                Bibi IA — Copiloto Ceasa, Balança & Pedidos
               </h2>
               <span
                 className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
@@ -561,13 +736,19 @@ export function BibiAiChatTab({
                 }`}
               >
                 {hasGemini
-                  ? "✨ Gemini 2.5 + Leitura de Fotos Ativo"
-                  : "⚡ Motor Conversacional + Voz Ativo"}
+                  ? `✨ ${
+                      modelTier === "pro_reasoning"
+                        ? "Gemini 3.1 Pro"
+                        : modelTier === "flash_fast"
+                        ? "Gemini 3 Flash"
+                        : "Gemini 3.1 Pro / 3 Flash"
+                    } + Visão OCR Ativo`
+                  : "⚡ Motor Fonético PT-BR + ML + Voz Ativo"}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Fale ou digite suas compras na Ceasa, despesas, cortes e pedidos —
-              tudo é calculado e lançado na hora em{" "}
+              Compras na Ceasa, pesagem na balança, baixa de Pix e pedidos
+              colados do WhatsApp em{" "}
               <strong className="text-slate-700">{activeFair.name}</strong>.
             </p>
           </div>
@@ -583,14 +764,16 @@ export function BibiAiChatTab({
             }`}
           >
             <Brain size={14} />
-            <span>Aprendizado ({totalMemories})</span>
+            <span>Cérebro ({totalMemories})</span>
           </button>
           <button
             onClick={() => setShowKeyConfig((v) => !v)}
             className="h-8 px-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
           >
             <KeyRound size={13} className="text-brand-leaf" />
-            <span>{hasGemini ? "Chave Gemini" : "Ativar Foto/OCR (Grátis)"}</span>
+            <span>
+              {hasGemini ? "Motor Gemini 3.1" : "Ativar Gemini 3.1 + OCR"}
+            </span>
           </button>
           <button
             onClick={clearConversation}
@@ -598,7 +781,7 @@ export function BibiAiChatTab({
             className="h-8 px-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-500 text-xs font-bold flex items-center gap-1 transition"
           >
             <Trash2 size={13} />
-            <span className="hidden sm:inline">Limpar Chat</span>
+            <span className="hidden sm:inline">Limpar</span>
           </button>
         </div>
       </div>
@@ -610,12 +793,12 @@ export function BibiAiChatTab({
             <div>
               <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                 <Brain size={18} className="text-brand-leaf" />
-                Cérebro & Aprendizado Contínuo da Bibi IA
+                Cérebro, Fonética & Memória de Caixas da Bibi IA
               </h3>
               <p className="text-slate-500 mt-0.5">
-                A Bibi IA aprende automaticamente com cada lançamento confirmado,
-                detecta preços fora da sua média histórica e memoriza as gírias e
-                jeitos de falar de vocês.
+                Tolerante a barulho de voz na Ceasa (fonética PT-BR), aprende
+                apelidos, memoriza quantas bandejas/kg vêm em cada caixa e
+                detecta preços fora da média histórica.
               </p>
             </div>
             <button
@@ -638,10 +821,11 @@ export function BibiAiChatTab({
             </div>
             <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
               <span className="text-[11px] text-slate-500 block">
-                Apelidos / Gírias
+                Apelidos & Caixas
               </span>
               <strong className="font-mono text-lg font-extrabold text-brand-leaf">
-                {aiLearning?.fruitAliases?.length || 0}
+                {(aiLearning?.fruitAliases?.length || 0) +
+                  (aiLearning?.boxConversions?.length || 0)}
               </strong>
             </div>
             <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
@@ -664,58 +848,97 @@ export function BibiAiChatTab({
           </div>
 
           {/* Interactive Teaching Forms */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {/* Teach Fruit Alias */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* 1. Teach Fruit Alias */}
             <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/50">
               <div className="font-extrabold text-slate-800 flex items-center gap-1.5">
                 <GraduationCap size={15} className="text-brand-leaf" />
-                1. Ensinar Apelido ou Abreviação de Fruta
+                1. Apelido / Gíria de Fruta
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={teachAlias}
-                  onChange={(e) => setTeachAlias(e.target.value)}
-                  placeholder='Ex: "pratinha" ou "tommyzinha"'
-                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
-                />
-                <select
-                  value={teachFruitId}
-                  onChange={(e) => setTeachFruitId(e.target.value)}
-                  className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
-                >
-                  <option value="">Qual fruta é?</option>
-                  {[...state.fruits]
-                    .filter((f) => f.active !== false)
-                    .sort((a, b) =>
-                      a.name.localeCompare(b.name, "pt-BR", {
-                        sensitivity: "base",
-                      })
-                    )
-                    .map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.emoji} {f.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Dica: também dá pra ensinar conversando: *"aprende que pratinha é
-                banana prata"*.
-              </p>
+              <input
+                type="text"
+                value={teachAlias}
+                onChange={(e) => setTeachAlias(e.target.value)}
+                placeholder='Ex: "pratinha" ou "tommyzinha"'
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+              />
+              <select
+                value={teachFruitId}
+                onChange={(e) => setTeachFruitId(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+              >
+                <option value="">Qual fruta é?</option>
+                {sortedActiveFruits.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.emoji} {f.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {/* Teach Phrase Intent */}
+            {/* 2. Teach Box / Package Conversion */}
+            <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/50">
+              <div className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                <Package size={15} className="text-brand-leaf" />
+                2. Conversão de Caixa / Saco Ceasa
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={boxContainer}
+                  onChange={(e) => setBoxContainer(e.target.value)}
+                  className="px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"
+                >
+                  <option value="caixa">1 Caixa</option>
+                  <option value="saco">1 Saco</option>
+                  <option value="cacho">1 Cacho</option>
+                  <option value="fardo">1 Fardo</option>
+                </select>
+                <select
+                  value={boxFruitId}
+                  onChange={(e) => setBoxFruitId(e.target.value)}
+                  className="px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                >
+                  <option value="">Da fruta...</option>
+                  {sortedActiveFruits.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.emoji} {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={boxQtyStr}
+                  onChange={(e) => setBoxQtyStr(e.target.value)}
+                  placeholder="Vem quanto? Ex: 4"
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono"
+                />
+                <select
+                  value={boxTargetUnit}
+                  onChange={(e) =>
+                    setBoxTargetUnit(e.target.value as "kg" | "unit")
+                  }
+                  className="px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"
+                >
+                  <option value="unit">Bandejas / Unid.</option>
+                  <option value="kg">Quilos (kg)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* 3. Teach Phrase Intent */}
             <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/50">
               <div className="font-extrabold text-slate-800 flex items-center gap-1.5">
                 <Sparkles size={15} className="text-brand-leaf" />
-                2. Treinar Jeito de Falar (Classificador ML)
+                3. Treinar Frase (ML)
               </div>
               <input
                 type="text"
                 value={teachPhrase}
                 onChange={(e) => setTeachPhrase(e.target.value)}
-                placeholder='Ex: "dei 10 conto pro flanelinha" ou "murchou 2kg de goiaba"'
+                placeholder='Ex: "dei 10 conto pro flanelinha"'
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
               />
               <div className="flex items-center gap-2">
@@ -724,33 +947,34 @@ export function BibiAiChatTab({
                   onChange={(e) =>
                     setTeachIntent(e.target.value as LearnedIntent)
                   }
-                  className="flex-1 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                  className="flex-1 px-2 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
                 >
                   {(Object.keys(INTENT_LABELS) as LearnedIntent[]).map((k) => (
                     <option key={k} value={k}>
-                      Significa: {INTENT_LABELS[k]}
+                      {INTENT_LABELS[k]}
                     </option>
                   ))}
                 </select>
                 <button
                   disabled={savingTeach}
                   onClick={handleSaveExplicitTeach}
-                  className="px-4 py-2 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs shrink-0 disabled:opacity-50 transition"
+                  className="px-3.5 py-2 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs shrink-0 disabled:opacity-50 transition"
                 >
-                  {savingTeach ? "Salvando..." : "Ensinar IA"}
+                  {savingTeach ? "..." : "Salvar"}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Active Learned Aliases */}
-          {aiLearning && aiLearning.fruitAliases.length > 0 && (
-            <div className="space-y-1.5">
+          {/* Active Learned Aliases & Box Conversions */}
+          {((aiLearning?.fruitAliases?.length || 0) > 0 ||
+            (aiLearning?.boxConversions?.length || 0) > 0) && (
+            <div className="space-y-2">
               <span className="text-[11px] font-extrabold text-slate-700">
-                Apelidos memorizados:
+                Memórias ativas (apelidos e conversões de caixas):
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {aiLearning.fruitAliases.map((al) => (
+                {aiLearning?.fruitAliases?.map((al) => (
                   <span
                     key={al.alias}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-950 font-bold text-[11px]"
@@ -767,25 +991,42 @@ export function BibiAiChatTab({
                     </button>
                   </span>
                 ))}
+                {aiLearning?.boxConversions?.map((bx) => (
+                  <span
+                    key={bx.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-950 font-bold text-[11px]"
+                  >
+                    <span>
+                      📦 1 {bx.container} {bx.fruitName} = {bx.qtyPerContainer}{" "}
+                      {bx.targetUnit === "kg" ? "kg" : "un/band."}
+                    </span>
+                    <button
+                      onClick={() => handleDeleteBoxConversion(bx.id)}
+                      className="text-amber-700 hover:text-rose-600"
+                      title="Remover conversão"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Optional Gemini Free API Key Drawer */}
+      {/* Upgraded Multi-Tier Gemini 3.1 Pro / 3 Flash Configuration Drawer */}
       {showKeyConfig && (
-        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3 text-xs">
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3.5 text-xs">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h3 className="font-extrabold text-emerald-950 text-sm">
-                ✨ Turbinar Bibi IA com Google Gemini (Plano Gratuito)
+                ✨ Motor Google Gemini 3.1 Pro & Gemini 3 Flash + Visão OCR
               </h3>
               <p className="text-emerald-900/80 mt-0.5">
-                O chat por texto e voz já funciona sem chave! Mas colando uma
-                chave gratuita do Google AI Studio você também libera{" "}
-                <strong>leitura de fotos de notas e anotações de papel (OCR)</strong>{" "}
-                e conversação generativa avançada.
+                Escolha o nível de raciocínio generativo da Bibi IA e configure
+                sua chave do Google AI Studio para leitura de fotos de notas
+                manuscritas e compreensão avançada.
               </p>
             </div>
             <button
@@ -796,6 +1037,32 @@ export function BibiAiChatTab({
             </button>
           </div>
 
+          {/* Model Tier Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(Object.keys(GEMINI_TIER_LABELS) as GeminiModelTier[]).map((t) => {
+              const active = modelTier === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setModelTier(t)}
+                  className={`text-left p-3 rounded-xl border transition ${
+                    active
+                      ? "bg-white border-brand-leaf ring-2 ring-brand-leaf/25"
+                      : "bg-white/60 border-emerald-200 hover:bg-white"
+                  }`}
+                >
+                  <div className="font-extrabold text-slate-900 text-xs">
+                    {GEMINI_TIER_LABELS[t].title}
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    {GEMINI_TIER_LABELS[t].desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="password"
@@ -803,25 +1070,25 @@ export function BibiAiChatTab({
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={
                 hasGemini
-                  ? "Chave já configurada (cole outra para substituir)"
-                  : "Cole aqui sua chave AIzaSy..."
+                  ? "Chave já ativa (deixe em branco para manter ou cole outra)"
+                  : "Cole aqui sua chave AIzaSy... do Google AI Studio"
               }
               className="flex-1 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-mono"
             />
             <button
-              disabled={!apiKeyInput.trim() || savingKey}
-              onClick={() => handleSaveGeminiKey(false)}
+              disabled={savingKey || (!hasGemini && !apiKeyInput.trim())}
+              onClick={() => handleSaveGeminiConfig(false)}
               className="px-4 py-2 rounded-xl bg-brand-leaf text-white font-extrabold hover:bg-brand-emerald disabled:opacity-50 transition"
             >
-              Salvar Chave
+              {savingKey ? "Salvando..." : "Salvar Motor Gemini"}
             </button>
             {hasGemini && state.aiConfig?.source === "settings" && (
               <button
                 disabled={savingKey}
-                onClick={() => handleSaveGeminiKey(true)}
+                onClick={() => handleSaveGeminiConfig(true)}
                 className="px-3 py-2 rounded-xl border border-rose-200 bg-white text-rose-700 font-bold hover:bg-rose-50 transition"
               >
-                Remover
+                Remover Chave
               </button>
             )}
           </div>
@@ -832,33 +1099,47 @@ export function BibiAiChatTab({
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-extrabold text-brand-leaf underline"
           >
-            Gerar chave gratuita no Google AI Studio <ExternalLink size={12} />
+            Gerar chave no Google AI Studio <ExternalLink size={12} />
           </a>
         </div>
       )}
 
-      {/* Main Grid: Chat + Live Ceasa Side Radar */}
+      {/* Main Grid: Chat + Live Ceasa & Scale Side Radar */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Chat Column */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs flex flex-col h-[68vh] min-h-[480px] max-h-[720px]">
-          {/* Context Bar if talking about a fruit */}
-          {aiContext.lastFruitName && (
-            <div className="px-4 py-2 bg-brand-cream/80 border-b border-slate-100 flex items-center justify-between text-[11px]">
-              <span className="text-slate-600">
-                🎯 Fruta em foco na conversa:{" "}
-                <strong className="text-brand-leaf">
-                  {aiContext.lastFruitName}
-                </strong>
-              </span>
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs flex flex-col h-[70vh] min-h-[500px] max-h-[760px]">
+          {/* Context Bar */}
+          {(aiContext.lastFruitName || aiContext.lastCustomerName) && (
+            <div className="px-4 py-2 bg-brand-cream/80 border-b border-slate-100 flex items-center justify-between text-[11px] gap-2">
+              <div className="flex items-center gap-3 flex-wrap text-slate-600">
+                {aiContext.lastFruitName && (
+                  <span>
+                    🎯 Fruta:{" "}
+                    <strong className="text-brand-leaf">
+                      {aiContext.lastFruitName}
+                    </strong>
+                  </span>
+                )}
+                {aiContext.lastCustomerName && (
+                  <span>
+                    👤 Cliente:{" "}
+                    <strong className="text-slate-900">
+                      {aiContext.lastCustomerName}
+                    </strong>
+                  </span>
+                )}
+              </div>
               <button
                 onClick={() =>
                   setAiContext((prev) => ({
                     ...prev,
                     lastFruitId: null,
                     lastFruitName: null,
+                    lastOrderId: null,
+                    lastCustomerName: null,
                   }))
                 }
-                className="text-slate-400 hover:text-slate-700 font-bold"
+                className="text-slate-400 hover:text-slate-700 font-bold shrink-0"
               >
                 Limpar foco
               </button>
@@ -877,7 +1158,7 @@ export function BibiAiChatTab({
                   }`}
                 >
                   <div
-                    className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed shadow-2xs ${
+                    className={`max-w-[92%] sm:max-w-[84%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed shadow-2xs ${
                       isUser
                         ? "bg-brand-leaf text-white rounded-br-sm"
                         : "bg-slate-100 text-slate-800 rounded-bl-sm border border-slate-200/60"
@@ -894,9 +1175,101 @@ export function BibiAiChatTab({
                     <div>{renderFormattedText(msg.text)}</div>
                   </div>
 
+                  {/* 1-Tap Disambiguation Buttons (Zero Wrong Launches!) */}
+                  {msg.disambiguationOptions &&
+                    msg.disambiguationOptions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5 max-w-[92%]">
+                        {msg.disambiguationOptions.map((opt, idx) => (
+                          <button
+                            key={idx}
+                            disabled={sending}
+                            onClick={() => sendChatMessage(opt.commandText)}
+                            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold flex items-center gap-1.5 shadow-2xs transition"
+                          >
+                            {opt.emoji && <span>{opt.emoji}</span>}
+                            <span>{opt.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                  {/* Batch List Pre-Check Card */}
+                  {msg.batchPreview && msg.batchPreview.items.length > 0 && (
+                    <div className="mt-2 w-full max-w-[94%] sm:max-w-[86%] rounded-2xl border border-amber-300 bg-amber-50/70 p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                          <ClipboardCheck size={15} />
+                          Conferência de Lote ({msg.batchPreview.items.length}{" "}
+                          itens)
+                        </span>
+                        <span className="font-mono font-extrabold text-slate-900">
+                          Total: {formatCurrency(msg.batchPreview.totalSpend)}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {msg.batchPreview.items.map((it, idx) => {
+                          const qtyLabel = it.weightKg
+                            ? `${it.weightKg} kg`
+                            : `${it.quantityUnits} ${
+                                SALE_UNIT_SHORT[it.saleUnit]
+                              }`;
+                          return (
+                            <div
+                              key={idx}
+                              className="bg-white rounded-xl border border-amber-200/80 px-3 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 truncate">
+                                  {it.emoji} {it.fruitName} • {qtyLabel}
+                                </div>
+                                {it.anomalyNote && (
+                                  <div className="text-[10px] text-rose-700 font-bold mt-0.5">
+                                    {it.anomalyNote}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="text-right font-mono shrink-0">
+                                <div className="font-extrabold text-slate-900">
+                                  {formatCurrency(it.totalPrice)}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {it.unitCost
+                                    ? `${formatCurrency(it.unitCost)}/${
+                                        SALE_UNIT_SHORT[it.saleUnit]
+                                      }`
+                                    : ""}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {!msg.batchPreview.confirmed ? (
+                        <button
+                          disabled={sending}
+                          onClick={() =>
+                            sendChatMessage(undefined, {
+                              msgId: msg.id,
+                              items: msg.batchPreview!.items,
+                            })
+                          }
+                          className="w-full py-2.5 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-xs transition"
+                        >
+                          <Check size={15} />
+                          Confirmar e Lançar Todos os{" "}
+                          {msg.batchPreview.items.length} Itens
+                        </button>
+                      ) : (
+                        <div className="text-center text-[11px] font-extrabold text-emerald-800 py-1">
+                          ✓ Lote confirmado e lançado!
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Executed Action Cards (Receipts) */}
                   {msg.actions && msg.actions.length > 0 && (
-                    <div className="mt-2 w-full max-w-[92%] sm:max-w-[82%] space-y-2">
+                    <div className="mt-2 w-full max-w-[94%] sm:max-w-[84%] space-y-2">
                       {msg.actions.map((act) => (
                         <div
                           key={act.id}
@@ -971,6 +1344,53 @@ export function BibiAiChatTab({
                               </div>
                             )}
 
+                          {/* 1-Click Send Bill + Pix on WhatsApp after Scale Weighing ("Mãos na Balança") */}
+                          {!act.undone &&
+                            act.type === "order_weighed" &&
+                            act.orderBillWhatsappText && (
+                              <div className="mt-2 pt-2 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-emerald-950">
+                                  📲 Conta + Chave Pix pronta:
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(
+                                        act.orderBillWhatsappText!
+                                      );
+                                      notify(
+                                        `Conta de ${act.customerName} copiada!`
+                                      );
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Copiar Conta
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const opened = openWhatsAppChat(
+                                        act.customerPhone || "",
+                                        act.orderBillWhatsappText!
+                                      );
+                                      if (!opened) {
+                                        navigator.clipboard.writeText(
+                                          act.orderBillWhatsappText!
+                                        );
+                                        notify(
+                                          "Cliente sem telefone cadastrado — conta copiada!"
+                                        );
+                                      }
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold"
+                                  >
+                                    Enviar Conta + Pix no WhatsApp
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
                           {/* WhatsApp notification buttons for "Em falta na Ceasa" */}
                           {!act.undone &&
                             act.type === "fruit_out_of_stock" &&
@@ -1031,12 +1451,17 @@ export function BibiAiChatTab({
                     </div>
                   )}
 
-                  {/* Subtle Continuous Learning Feedback Bar on Assistant Replies */}
+                  {/* Continuous Learning & Active Engine Footer */}
                   {!isUser && msg.id !== "welcome" && (
-                    <div className="mt-1 flex items-center gap-2 px-1 text-[10px] text-slate-400">
+                    <div className="mt-1 flex items-center gap-2 px-1 text-[10px] text-slate-400 flex-wrap">
+                      {msg.engine === "gemini" && msg.activeModel && (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.2 rounded-md">
+                          <Sparkles size={10} /> {msg.activeModel}
+                        </span>
+                      )}
                       {msg.engine === "ml_hybrid" && (
                         <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.2 rounded-md">
-                          <Brain size={10} /> Memória aplicada
+                          <Brain size={10} /> Memória ML
                         </span>
                       )}
                       <button
@@ -1080,7 +1505,7 @@ export function BibiAiChatTab({
             {sending && (
               <div className="flex items-center gap-2 text-xs text-slate-500 px-2">
                 <Loader2 size={15} className="animate-spin text-brand-leaf" />
-                <span>Bibi IA está calculando e lançando...</span>
+                <span>Bibi IA está analisando...</span>
               </div>
             )}
 
@@ -1111,7 +1536,7 @@ export function BibiAiChatTab({
                   className="w-10 h-10 rounded-lg object-cover border border-slate-300"
                 />
                 <span className="text-xs font-bold text-slate-700">
-                  Foto anexada pronta para leitura
+                  Foto anexada pronta para leitura OCR
                 </span>
               </div>
               <button
@@ -1123,18 +1548,34 @@ export function BibiAiChatTab({
             </div>
           )}
 
-          {/* Voice Auto-send Bar & Input */}
+          {/* Voice Auto-send, Batch Preview Toggle & Input */}
           <div className="p-3 border-t border-slate-200 bg-slate-50/60 rounded-b-2xl space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={autoSendVoice}
-                  onChange={(e) => setAutoSendVoice(e.target.checked)}
-                  className="rounded text-brand-leaf focus:ring-brand-leaf"
-                />
-                <span>Enviar voz automaticamente ao terminar de falar</span>
-              </label>
+            <div className="flex items-center justify-between flex-wrap gap-2 text-[11px] text-slate-500 px-1">
+              <div className="flex items-center gap-3 flex-wrap">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoSendVoice}
+                    onChange={(e) => setAutoSendVoice(e.target.checked)}
+                    className="rounded text-brand-leaf focus:ring-brand-leaf"
+                  />
+                  <span>Voz automática</span>
+                </label>
+                <label
+                  className={`inline-flex items-center gap-1.5 cursor-pointer select-none ${
+                    previewBatchOnly ? "text-amber-800 font-extrabold" : ""
+                  }`}
+                  title="Monta uma tabela de conferência antes de gravar quando você colar várias compras de uma vez"
+                >
+                  <input
+                    type="checkbox"
+                    checked={previewBatchOnly}
+                    onChange={(e) => setPreviewBatchOnly(e.target.checked)}
+                    className="rounded text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>📋 Pré-conferir lista em lote</span>
+                </label>
+              </div>
               {listening && (
                 <span className="text-rose-600 font-extrabold animate-pulse">
                   🎙️ Ouvindo você em português...
@@ -1163,7 +1604,7 @@ export function BibiAiChatTab({
               <button
                 type="button"
                 onClick={toggleVoiceRecording}
-                title="Falar compra pelo microfone"
+                title="Falar compra ou pesagem pelo microfone"
                 className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 transition ${
                   listening
                     ? "bg-rose-600 text-white animate-pulse shadow-md"
@@ -1183,7 +1624,11 @@ export function BibiAiChatTab({
                     sendChatMessage();
                   }
                 }}
-                placeholder='Ex: "Comprei 4 bandejas de morango por 30 reais"'
+                placeholder={
+                  previewBatchOnly
+                    ? 'Cole várias compras (ex: "banana prata 15kg 52; morango 4 bandejas 30")'
+                    : 'Ex: "Comprei 2 caixas de morango por 56" ou "A manga do Davi deu 1,84 kg"'
+                }
                 className="flex-1 min-h-[40px] max-h-28 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-brand-leaf/30 resize-none"
               />
 
@@ -1194,20 +1639,22 @@ export function BibiAiChatTab({
                 className="h-10 px-4 rounded-xl bg-brand-leaf hover:bg-brand-emerald text-white font-extrabold text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-40 transition"
               >
                 <Send size={15} />
-                <span className="hidden sm:inline">Enviar</span>
+                <span className="hidden sm:inline">
+                  {previewBatchOnly ? "Conferir" : "Enviar"}
+                </span>
               </button>
             </div>
           </div>
         </div>
 
-        {/* Right Column: Live Ceasa Radar */}
+        {/* Right Column: Ceasa Consultant + Scale Radar + Recent Purchases */}
         <div className="space-y-4">
-          {/* Missing to Buy Quick Tap */}
+          {/* 1. Ceasa Consultant: Missing to Buy + Price Ceiling + Customer Ripeness Notes */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
                 <ShoppingCart size={15} className="text-brand-red" />
-                Falta Comprar na Ceasa
+                Consultoria Ceasa (Teto & Obs)
               </h3>
               <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
                 {missingToBuy.length}
@@ -1220,42 +1667,106 @@ export function BibiAiChatTab({
                 compras lançadas!
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                {missingToBuy.map((s) => (
+              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                {missingToBuy.map((s) => {
+                  const targetMkp =
+                    s.fruit.targetMarginPercent ?? defaultMargin;
+                  const maxCeiling =
+                    s.fruit.salePrice && s.fruit.salePrice > 0
+                      ? roundCurrency(
+                          s.fruit.salePrice / (1 + targetMkp / 100)
+                        )
+                      : null;
+                  const notes = customerNotesByFruitId[s.fruit.id] || [];
+                  return (
+                    <button
+                      key={s.fruit.id}
+                      onClick={() => {
+                        setAiContext((prev) => ({
+                          ...prev,
+                          lastFruitId: s.fruit.id,
+                          lastFruitName: s.fruit.name,
+                        }));
+                        setInput(
+                          `Comprei ${s.missingToBuyQty} ${
+                            SALE_UNIT_SHORT[s.fruit.saleUnit]
+                          } de ${s.fruit.name} por `
+                        );
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl border border-slate-200/80 hover:border-brand-leaf hover:bg-brand-cream/50 space-y-1 transition"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800 truncate">
+                          {s.fruit.emoji} {s.fruit.name}
+                        </span>
+                        <span className="text-[11px] font-mono font-extrabold text-brand-red shrink-0">
+                          Falta {formatQty(s.missingToBuyQty, s.fruit.saleUnit)}
+                        </span>
+                      </div>
+                      {maxCeiling && (
+                        <div className="text-[10px] font-semibold text-emerald-800">
+                          🎯 Teto ({targetMkp}% mkp): pague até{" "}
+                          <strong className="font-mono">
+                            {formatCurrency(maxCeiling)}/
+                            {SALE_UNIT_SHORT[s.fruit.saleUnit]}
+                          </strong>
+                        </div>
+                      )}
+                      {notes.length > 0 && (
+                        <div className="text-[10px] text-amber-800 truncate">
+                          📝 {notes.slice(0, 2).join(" • ")}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 2. "Mãos na Balança" Quick-Tap Pending Scale Weighing */}
+          {pendingScaleItems.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <Scale size={15} className="text-brand-leaf" />
+                  Aguardando Balança (1 Toque)
+                </h3>
+                <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                  {pendingScaleItems.length}
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {pendingScaleItems.map((p, idx) => (
                   <button
-                    key={s.fruit.id}
+                    key={`${p.orderId}_${idx}`}
+                    type="button"
                     onClick={() => {
                       setAiContext((prev) => ({
                         ...prev,
-                        lastFruitId: s.fruit.id,
-                        lastFruitName: s.fruit.name,
+                        lastOrderId: p.orderId,
+                        lastCustomerName: p.customerName,
                       }));
                       setInput(
-                        `Comprei ${s.missingToBuyQty} ${
-                          SALE_UNIT_SHORT[s.fruit.saleUnit]
-                        } de ${s.fruit.name} por `
+                        `A ${p.fruitName} de ${p.customerName} pesou `
                       );
                     }}
-                    className="w-full text-left px-3 py-2 rounded-xl border border-slate-200/80 hover:border-brand-leaf hover:bg-brand-cream/50 flex items-center justify-between gap-2 transition"
+                    className="w-full text-left px-3 py-2 rounded-xl border border-slate-200/80 hover:border-brand-leaf hover:bg-emerald-50/40 flex items-center justify-between gap-2 text-xs transition"
                   >
-                    <span className="text-xs font-bold text-slate-800 truncate">
-                      {s.fruit.emoji} {s.fruit.name}
+                    <span className="font-bold text-slate-800 truncate">
+                      {p.emoji} {p.fruitName} •{" "}
+                      <span className="text-slate-600">{p.customerName}</span>
                     </span>
-                    <span className="text-[11px] font-mono font-extrabold text-brand-red shrink-0">
-                      Falta {formatQty(s.missingToBuyQty, s.fruit.saleUnit)}
+                    <span className="text-[10px] font-mono font-bold text-amber-800 shrink-0">
+                      {p.orderedDesc}
                     </span>
                   </button>
                 ))}
               </div>
-            )}
-            {missingToBuy.length > 0 && (
-              <p className="text-[11px] text-slate-400">
-                Dica: toque em uma fruta acima para preencher a frase rapidinho!
-              </p>
-            )}
-          </div>
+            </div>
+          )}
 
-          {/* Live Feed of Last Purchases */}
+          {/* 3. Live Feed of Last Purchases */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3">
             <h3 className="font-display text-sm font-extrabold text-slate-900">
               ✨ Últimas Compras Lançadas Hoje

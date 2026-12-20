@@ -54,6 +54,13 @@ export interface FlyerMeta {
 export type FeeSplitMode = "proportional" | "direct" | "equal";
 export type FeeRoundingMode = "exact" | "0.5" | "1";
 
+export const GEMINI_MODEL_TIERS = [
+  "auto_best",
+  "pro_reasoning",
+  "flash_fast",
+] as const;
+export type GeminiModelTier = (typeof GEMINI_MODEL_TIERS)[number];
+
 export const DELIVERY_SHIFTS = ["any", "morning", "afternoon", "evening"] as const;
 export type DeliveryShift = (typeof DELIVERY_SHIFTS)[number];
 
@@ -107,6 +114,7 @@ export interface AppSettings {
   avgStopMinutes?: number;
   adminPin: string;
   geminiApiKey?: string;
+  geminiModelPreference?: GeminiModelTier;
 }
 
 export type PublicSettings = Omit<AppSettings, "adminPin" | "geminiApiKey">;
@@ -250,10 +258,23 @@ export type LearnedIntent =
   | "waste"
   | "prep"
   | "out_of_stock"
+  | "weigh_order"
+  | "payment_status"
   | "query_shopping"
   | "query_financial"
   | "price_update"
   | "undo";
+
+export interface LearnedBoxConversion {
+  id: string;
+  fruitId: string;
+  fruitName: string;
+  container: string; // e.g. "caixa", "saco", "cacho", "fardo"
+  qtyPerContainer: number; // e.g. 4 (bandejas) or 20 (kg)
+  targetUnit: "kg" | "unit";
+  source: "explicit" | "auto";
+  updatedAt: string;
+}
 
 export interface LearnedFruitAlias {
   alias: string; // normalized alias (e.g. "pratinha", "jerimum")
@@ -286,6 +307,7 @@ export interface AiLearningStats {
 
 export interface AiLearningState {
   fruitAliases: LearnedFruitAlias[];
+  boxConversions?: LearnedBoxConversion[];
   trainingExamples: LearnedTrainingExample[];
   customNotes: string[]; // custom style/preferences taught to Bibi IA
   stats: AiLearningStats;
